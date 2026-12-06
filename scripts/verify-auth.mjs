@@ -58,7 +58,7 @@ for (const label of [
   'Active storage mode',
   'Connected sources',
   'Clear local cache & keys',
-  'Export JSON',
+  'Export My Data (JSON)',
   'Delete account & data',
 ]) {
   assert.ok(panel.includes(label), `PrivacyPanel missing ${label}`)

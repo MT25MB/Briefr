@@ -190,3 +190,16 @@ $$;
 
 revoke all on function public.delete_own_account() from public;
 grant execute on function public.delete_own_account() to authenticated;
+
+-- Hardening (mirrors 003): trigger functions are trigger-only, and private
+-- calendar capability URLs are never stored server-side.
+revoke all on function public.briefr_handle_new_user() from public, anon, authenticated;
+revoke all on function public.briefr_set_updated_at() from public, anon, authenticated;
+
+update public.calendar_sources
+set feed_url = null
+where feed_url is not null;
+
+update public.calendar_sources
+set config = config - 'calendarUrl'
+where config ? 'calendarUrl';

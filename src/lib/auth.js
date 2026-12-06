@@ -51,10 +51,16 @@ function emit(account) {
   window.dispatchEvent(new CustomEvent(AUTH_EVENT, { detail: account }))
 }
 
-function mirror(account) {
-  if (account) setSession(account.id, account)
+function mirror(account, expiresAt = null) {
+  if (account) setSession(account.id, { ...account, expiresAt })
   else clearSession()
   emit(account)
+}
+
+// In cloud mode a stored mirror is only a fallback for an explicit local
+// guest choice. A stale cloud mirror must never resurrect a signed-out user.
+function localFallbackAccount() {
+  return getStoredSession()?.localOnly ? getCurrentAccount() : null
 }
 
 export function getCurrentAccount() {
@@ -80,7 +86,7 @@ export async function getSession() {
   const client = await getClient()
   if (!client) return getCurrentAccount()
   const { data } = await client.auth.getSession()
-  return asAccount(data?.session?.user) ?? getCurrentAccount()
+  return asAccount(data?.session?.user) ?? localFallbackAccount()
 }
 
 export async function signUp({ email, password, name = '' }) {
@@ -93,7 +99,7 @@ export async function signUp({ email, password, name = '' }) {
   })
   if (error) throw new Error(error.message)
   const account = asAccount(data.user)
-  if (data.session) mirror(account)
+  if (data.session) mirror(account, data.session.expires_at)
   return {
     ...(account ?? { email, name, cloud: true, localOnly: false }),
     needsConfirmation: !data.session,
@@ -109,7 +115,7 @@ export async function signIn({ email, password = '' } = {}) {
   const { data, error } = await client.auth.signInWithPassword({ email, password })
   if (error) throw new Error(error.message)
   const account = asAccount(data.user)
-  mirror(account)
+  mirror(account, data.session?.expires_at)
   return account
 }
 
@@ -162,7 +168,7 @@ export async function refreshSession() {
   const { data, error } = await client.auth.refreshSession()
   if (error) throw new Error(error.message)
   const account = asAccount(data?.session?.user)
-  mirror(account)
+  mirror(account, data?.session?.expires_at)
   return account
 }
 
@@ -185,7 +191,7 @@ export async function onAuthStateChange(callback) {
   if (client) {
     const { data } = client.auth.onAuthStateChange((_event, session) => {
       const account = asAccount(session?.user)
-      mirror(account)
+      mirror(account, session?.expires_at)
       callback(account)
     })
     return () => data?.subscription?.unsubscribe?.()
@@ -246,8 +252,14 @@ export async function bootstrapAuth() {
   if (!client) return getCurrentAccount()
   const { data } = await client.auth.getSession()
   const account = asAccount(data?.session?.user)
-  mirror(account)
-  return account ?? getCurrentAccount()
+  if (account) {
+    mirror(account, data?.session?.expires_at)
+  } else if (getStoredSession() && !getStoredSession().localOnly) {
+    // Cloud session is gone or revoked: drop the stale mirror instead of
+    // resurrecting it. An explicit local guest choice is preserved.
+    clearSession()
+  }
+  return account ?? localFallbackAccount()
 }
 
 export function continueLocalOnly() {

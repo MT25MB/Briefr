@@ -19,11 +19,18 @@ export function getActiveAccountId() {
 }
 
 export function setSession(accountId, meta = {}) {
+  // Supabase reports expires_at in seconds; normalize to milliseconds so the
+  // expiry check in getSession compares like with like.
+  const rawExpiry = Number(meta.expiresAt ?? meta.expires_at)
+  const expiresAt = Number.isFinite(rawExpiry) && rawExpiry > 0
+    ? (rawExpiry < 1e12 ? rawExpiry * 1000 : rawExpiry)
+    : null
   const session = {
     accountId,
     email: meta.email ?? '',
     name: meta.name ?? '',
     localOnly: Boolean(meta.localOnly),
+    expiresAt,
   }
   localStorage.setItem(SESSION_KEY, JSON.stringify(session))
 }

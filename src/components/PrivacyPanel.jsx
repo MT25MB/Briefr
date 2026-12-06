@@ -1,5 +1,15 @@
 ﻿import { POLITICAL_LENS_LABELS } from '../lib/storage.js'
 
+// Private calendar links are bearer capabilities. Show only the host so a
+// screenshot or shoulder-surfed panel never exposes the full secret URL.
+function calendarHost(url) {
+  try {
+    return new URL(url).host
+  } catch {
+    return 'Calendar link connected'
+  }
+}
+
 function Row({ label, detail, onDisconnect, disconnectLabel = 'Disconnect' }) {
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-[var(--line)] py-3 last:border-0">
@@ -82,7 +92,7 @@ export default function PrivacyPanel({
             <Row
               key={feed.id}
               label={`${feed.source} calendar link`}
-              detail={feed.url}
+              detail={calendarHost(feed.url)}
               onDisconnect={() => onDisconnectIcs?.(feed.id)}
               disconnectLabel="Remove"
             />
@@ -104,14 +114,8 @@ export default function PrivacyPanel({
       <div className="mt-5 flex flex-wrap gap-2">
         <button type="button" onClick={onClearCache} className="quiet-button">Clear Digest Cache</button>
         <button type="button" onClick={onWipeLocalData} className="quiet-button">Clear local cache & keys</button>
-        <button
-          type="button"
-          onClick={onExportData}
-          disabled={!account}
-          title={!account ? 'Choose an account first' : undefined}
-          className="quiet-button disabled:opacity-40"
-        >
-          Export JSON
+        <button type="button" onClick={onExportData} className="quiet-button">
+          Export My Data (JSON)
         </button>
         <button
           type="button"

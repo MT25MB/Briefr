@@ -624,20 +624,29 @@ export default function App() {
     setToast({ tone: 'ok', message: 'Everything saved on this device is cleared.' })
   }
 
-  const disconnectGoogle = () =>
+  const disconnectGoogle = () => {
+    if (!window.confirm('Disconnect Google Calendar? Your events will stop syncing until you reconnect.')) return
     setCalendarsAndSave({ ...calendars, google: { ...(calendars.google ?? {}), token: null } })
-  const disconnectNotion = () =>
+  }
+  const disconnectNotion = () => {
+    if (!window.confirm('Disconnect Notion? Your database will stop syncing until you reconnect.')) return
     setCalendarsAndSave({
       ...calendars,
       notion: { ...(calendars.notion ?? {}), token: null, databaseId: '' },
     })
-  const disconnectIcs = (id) =>
-    setCalendarsAndSave({ ...calendars, ics: (calendars.ics ?? []).filter((feed) => feed.id !== id) })
-  const disconnectCaldav = () =>
+  }
+  const disconnectIcs = (id) => {
+    const feed = (calendars.ics ?? []).find((item) => item.id === id)
+    if (!window.confirm(`Remove this ${feed?.source ?? 'calendar'} link? Its events will stop syncing.`)) return
+    setCalendarsAndSave({ ...calendars, ics: (calendars.ics ?? []).filter((item) => item.id !== id) })
+  }
+  const disconnectCaldav = () => {
+    if (!window.confirm('Disconnect Apple CalDAV? Your events will stop syncing until you reconnect.')) return
     setCalendarsAndSave({
       ...calendars,
       caldav: { ...(calendars.caldav ?? {}), proxyUrl: '', calendarUrl: '' },
     })
+  }
 
   // Clears only cached briefing data. Keys, preferences, onboarding state,
   // calendars, and triage are deliberately left untouched, then the morning

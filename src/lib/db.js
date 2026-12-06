@@ -315,8 +315,14 @@ function readScope(key) {
 }
 
 export function exportAccountData({ includeSecrets = false } = {}) {
-  const account = getCurrentAccount()
-  if (!account) throw new Error('Sign in first to export your data.')
+  // Works before any account choice too: anonymous-scope local data exports
+  // the same way, with secrets hidden unless explicitly requested.
+  const account = getCurrentAccount() ?? {
+    email: 'This device',
+    name: 'This device',
+    localOnly: true,
+    cloud: false,
+  }
   const calendars = readScope('briefr_calendars') ?? {}
   const keys = readScope('briefr_keys') ?? []
   return {
