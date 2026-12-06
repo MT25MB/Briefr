@@ -41,11 +41,19 @@ export default function Modal({ label, title, description, icon, size = 'md', on
     }
   }, [])
 
+  const downOnBackdrop = useRef(false)
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(28,27,25,0.5)] p-3 sm:p-6"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        downOnBackdrop.current = event.target === event.currentTarget
+      }}
+      onMouseUp={(event) => {
+        // Only a press that both starts and ends on the backdrop closes, so
+        // an accidental outside drag cannot discard dirty form input.
+        if (downOnBackdrop.current && event.target === event.currentTarget) onClose()
+        downOnBackdrop.current = false
       }}
     >
       <div

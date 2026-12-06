@@ -1,4 +1,6 @@
 // Open-Meteo: free, no API key. All browser-side, no Briefr server.
+import { fetchWithTimeout } from './httpTimeout.js'
+
 const GEOCODE_ENDPOINT = 'https://geocoding-api.open-meteo.com/v1/search'
 const FORECAST_ENDPOINT = 'https://api.open-meteo.com/v1/forecast'
 
@@ -33,7 +35,7 @@ export async function geocodeLocation(query) {
   const name = String(query ?? '').trim()
   if (!name) return []
   const params = new URLSearchParams({ name, count: '5', language: 'en', format: 'json' })
-  const response = await fetch(`${GEOCODE_ENDPOINT}?${params}`)
+  const response = await fetchWithTimeout(`${GEOCODE_ENDPOINT}?${params}`)
   if (!response.ok) throw new Error(`Location lookup failed (${response.status})`)
   const data = await response.json()
   return (data.results ?? []).map((result) => ({
@@ -58,7 +60,7 @@ export async function fetchHourlyWeather(lat, lon, timezone = 'auto') {
     precipitation_unit: 'inch',
     forecast_days: '2',
   })
-  const response = await fetch(`${FORECAST_ENDPOINT}?${params}`)
+  const response = await fetchWithTimeout(`${FORECAST_ENDPOINT}?${params}`)
   if (!response.ok) throw new Error(`Forecast request failed (${response.status})`)
   return response.json()
 }

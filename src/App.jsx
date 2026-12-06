@@ -36,13 +36,14 @@ import {
   isKeyEligible,
   pingKey,
   quotaSnapshot,
-  runWithRotation,
 } from './lib/llmRotator.js'
 import { buildFallbackWardrobe } from './lib/prompts.js'
 import {
   clearTriage,
   emptyTriage,
+  invalidateTriageRuns,
   loadTriage,
+  saveTriage,
   triageMessages,
 } from './lib/triageService.js'
 import { buildBriefingScript } from './lib/audioBriefing.js'
@@ -93,6 +94,9 @@ export default function App() {
   const runMorningRef = useRef(null)
   const triageRef = useRef(null)
   const triageSeqRef = useRef(0)
+  const accountSeqRef = useRef(0)
+  const suppressCloudSyncRef = useRef(false)
+  const [runNonce, setRunNonce] = useState(0)
 
   const [weather, setWeather] = useState(mockWeather)
   const [weatherMeta, setWeatherMeta] = useState({ source: 'mock', loading: false, error: null })
@@ -130,9 +134,34 @@ export default function App() {
 
   const settings = { ...prefs, keys }
 
+  const dateLabel = new Intl.DateTimeFormat(undefined, {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  }).format(new Date(`${today}T00:00:00`))
+
   const setKeysAndSave = useCallback((next) => {
     saveKeys(next)
     setKeys(next)
+  }, [])
+
+  // Functional key updates read the latest state, so a slow ping finishing
+  // late cannot resurrect or drop keys added while it was in flight.
+  const updateKeys = useCallback((updater) => {
+    setKeys((previous) => {
+      const next = updater(previous)
+      saveKeys(next)
+      return next
+    })
+  }, [])
+
+  // Wipe/reset transitions must not echo default prefs and empty calendars
+  // back over cloud data through the debounced sync effects.
+  const suppressSyncForTransition = useCallback(() => {
+    suppressCloudSyncRef.current = true
+    window.setTimeout(() => {
+      suppressCloudSyncRef.current = false
+    }, 1500)
   }, [])
 
   const setCalendarsAndSave = useCallback((next) => {
@@ -141,6 +170,13 @@ export default function App() {
   }, [])
 
   const handleAccountChange = useCallback(async (next) => {
+    // Bootstrap and the auth subscription can both fire for one change.
+    // Sequence every invocation so a slower earlier load cannot overwrite
+    // a newer account's state when it finally resolves.
+    const seq = accountSeqRef.current + 1
+    accountSeqRef.current = seq
+    triageSeqRef.current += 1
+    invalidateTriageRuns()
     setAccount(next)
     let nextPrefs = loadPrefs()
     let nextCalendars = loadCalendars()
@@ -151,6 +187,7 @@ export default function App() {
           loadCloudData(next.id),
           loadCloudTriage(next.id, todayKey()),
         ])
+        if (seq !== accountSeqRef.current) return
         if (cloud?.prefs) nextPrefs = { ...nextPrefs, ...cloud.prefs }
         if (cloud?.calendars) {
           // Sync only non-secret config; never let a partial cloud row erase
@@ -172,10 +209,13 @@ export default function App() {
         }
         if (cloudTriage) nextTriage = cloudTriage
         await saveProfile(next.id, { displayName: next.name, email: next.email })
+        if (seq !== accountSeqRef.current) return
       } catch (error) {
+        if (seq !== accountSeqRef.current) return
         setToast({ tone: 'warn', message: `Couldn't load synced settings: ${error.message}` })
       }
     }
+    if (seq !== accountSeqRef.current) return
     savePrefs(nextPrefs)
     saveCalendars(nextCalendars)
     setPrefs(nextPrefs)
@@ -254,6 +294,8 @@ export default function App() {
       setNow(new Date())
       const key = todayKey()
       if (key === today) return
+      triageSeqRef.current += 1
+      invalidateTriageRuns()
       setToday(key)
       setTriage(emptyTriage(key))
       setCalendarNonce((value) => value + 1)
@@ -266,13 +308,17 @@ export default function App() {
   useEffect(() => {
     let cancelled = false
     const init = async () => {
-      const restored = await bootstrapAuth()
-      if (!cancelled) await handleAccountChange(restored)
+      try {
+        const restored = await bootstrapAuth()
+        if (!cancelled) await handleAccountChange(restored)
+      } catch {
+        if (!cancelled) handleAccountChange(null)
+      }
     }
     init()
     let unsubscribe = () => {}
     onAuthChange((next) => {
-      if (!cancelled) handleAccountChange(next)
+      if (!cancelled) handleAccountChange(next).catch(() => {})
     }).then((stop) => {
       if (cancelled) stop()
       else unsubscribe = stop
@@ -285,7 +331,7 @@ export default function App() {
 
   // Non-secret preferences and calendar identifiers follow the account.
   useEffect(() => {
-    if (!account?.cloud) return undefined
+    if (!account?.cloud || suppressCloudSyncRef.current) return undefined
     const timer = window.setTimeout(() => {
       saveCloudData(account.id, { prefs, calendars }).catch((error) => {
         setToast({ tone: 'warn', message: `Couldn't sync settings: ${error.message}` })
@@ -296,7 +342,7 @@ export default function App() {
 
   // Structured triage items follow the account; pasted text never does.
   useEffect(() => {
-    if (!account?.cloud) return undefined
+    if (!account?.cloud || suppressCloudSyncRef.current) return undefined
     const timer = window.setTimeout(() => {
       saveCloudTriage(account.id, triage).catch((error) => {
         setToast({ tone: 'warn', message: `Couldn't sync triage: ${error.message}` })
@@ -334,6 +380,7 @@ export default function App() {
     async ({ forceRefresh = false } = {}) => {
       const runId = runCounterRef.current + 1
       runCounterRef.current = runId
+      setRunNonce((value) => value + 1)
       const before = JSON.stringify(keys)
 
       setRefreshing(true)
@@ -410,12 +457,14 @@ export default function App() {
   }, [autoRunKey])
 
   const simulateRateLimit = (keyId, daily = false) => {
-    const target = keyId ? keys.find((key) => key.id === keyId) : keys.find(isKeyEligible)
+    // Wrap the predicate: Array.find passes (key, index, array), which would
+    // feed the index into isKeyEligible as its `now` timestamp.
+    const target = keyId ? keys.find((key) => key.id === keyId) : keys.find((key) => isKeyEligible(key))
     if (!target) {
       setToast({ tone: 'warn', message: 'Add a working key first, then try this again.' })
       return
     }
-    setKeysAndSave(applyRateLimit(keys, target.id, { daily }))
+    updateKeys((previous) => applyRateLimit(previous, target.id, { daily }))
     setToast({
       tone: 'warn',
       message: daily
@@ -427,7 +476,9 @@ export default function App() {
   const handlePing = async (key) => {
     const result = await pingKey(key)
     if (result?.key) {
-      setKeysAndSave(keys.map((item) => (item.id === key.id ? result.key : item)))
+      // Single owner of the update, applied functionally by id so changes
+      // made while the ping was in flight survive.
+      updateKeys((previous) => previous.map((item) => (item.id === key.id ? result.key : item)))
     }
     return result
   }
@@ -437,8 +488,8 @@ export default function App() {
     updateSettings({ rateLimitSim: turningOn })
     if (turningOn) simulateRateLimit()
     else {
-      setKeysAndSave(
-        keys.map((key) =>
+      updateKeys((previous) =>
+        previous.map((key) =>
           getKeyStatus(key) === 'cooldown' ? { ...key, cooldownUntil: null, lastError: null } : key,
         ),
       )
@@ -474,8 +525,13 @@ export default function App() {
 
   const refreshDigest = () => {
     if (refreshing) return
-    if (prefs.rateLimitSim) simulateRateLimit()
-    setToast({ tone: 'ok', message: 'Getting today together…' })
+    if (prefs.rateLimitSim) {
+      // simulateRateLimit already explains itself; a second toast here would
+      // overwrite it in the same tick.
+      simulateRateLimit()
+    } else {
+      setToast({ tone: 'ok', message: 'Getting today together…' })
+    }
     runMorning({ forceRefresh: true })
   }
 
@@ -491,7 +547,7 @@ export default function App() {
     }
     window.speechSynthesis.cancel()
     const script = buildBriefingScript({
-      dateLabel: digest.dateLabel,
+      dateLabel,
       weather,
       wardrobe,
       newsDigest,
@@ -544,6 +600,7 @@ export default function App() {
         todayEvents: events,
         tone: prefs.tone,
         date: today,
+        isCurrent: () => seq === triageSeqRef.current,
       })
       if (seq !== triageSeqRef.current) return // a newer paste already landed
       setTriage(next)
@@ -568,6 +625,7 @@ export default function App() {
     })
 
   const clearTriageNow = () => {
+    triageSeqRef.current += 1
     setTriage(clearTriage(today))
     if (account?.cloud) {
       clearCloudTriage(account.id, today).catch((error) => {
@@ -589,6 +647,9 @@ export default function App() {
 
   const resetDemo = () => {
     stopBriefing()
+    triageSeqRef.current += 1
+    invalidateTriageRuns()
+    suppressSyncForTransition()
     clearAllStorage()
     setPrefs({ ...DEFAULT_PREFS })
     setKeys([])
@@ -610,7 +671,12 @@ export default function App() {
   }
 
   const wipeLocalData = (skipConfirm = false) => {
-    if (!skipConfirm && !window.confirm('Disconnect every calendar and clear saved keys, settings and briefings on this device?')) return
+    // Only an explicit boolean true skips confirmation. A click event passed
+    // straight through onClick is truthy and must never bypass the prompt.
+    if (skipConfirm !== true && !window.confirm('Disconnect every calendar and clear saved keys, settings and briefings on this device?')) return
+    triageSeqRef.current += 1
+    invalidateTriageRuns()
+    suppressSyncForTransition()
     clearAllStorage()
     setKeys([])
     setCalendars(loadCalendars())
@@ -678,8 +744,12 @@ export default function App() {
       const link = document.createElement('a')
       link.href = url
       link.download = `briefr-data-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
       link.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => {
+        link.remove()
+        URL.revokeObjectURL(url)
+      }, 100)
       setToast({ tone: 'ok', message: 'Your data file is downloading. Secrets are hidden.' })
     } catch (error) {
       setToast({ tone: 'warn', message: error.message })
@@ -703,7 +773,11 @@ export default function App() {
   const timingFlags =
     Object.keys(dayPlan.friction).length +
     triage.needsAction.filter((item) => !item.done && item.scheduleNote).length
-  const scrollToCard = (id) => document.getElementById(id)?.scrollIntoView({ block: 'start' })
+  const scrollToCard = (id) => {
+    const target = document.getElementById(id)
+    target?.scrollIntoView({ block: 'start' })
+    target?.focus?.({ preventScroll: true })
+  }
 
   // One quiet line explains rotation or fallback. It never blocks the briefing.
   const quota = quotaSnapshot(keys, now)
@@ -738,7 +812,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[var(--paper)]">
       <TopNav
-        dateLabel={digest.dateLabel}
+        dateLabel={dateLabel}
         headline={wardrobe.headline || digest.headline}
         tone={prefs.tone}
         onToneChange={(tone) => updateSettings({ tone })}
@@ -760,7 +834,7 @@ export default function App() {
           title={statusBanner.title}
           detail={statusBanner.detail}
           onManage={() => setShowKeyManager(true)}
-          onRetry={() => runMorning({ forceRefresh: true })}
+          onRetry={refreshDigest}
         />
 
         {showSetupBanner && (
@@ -804,12 +878,13 @@ export default function App() {
         />
 
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-3">
-          <CardBoundary title="Weather" resetKey={calendarNonce}>
+          <CardBoundary title="Weather" resetKey={`${calendarNonce}:${runNonce}`}>
             <WeatherOutfitCard
               weather={weather}
               wardrobe={wardrobe}
+              loading={weatherMeta.loading}
               error={weatherMeta.error}
-              onRetry={() => runMorning({ forceRefresh: true })}
+              onRetry={refreshDigest}
               preferences={{
                 sensitivity: prefs.sensitivity,
                 commute: prefs.commute,
@@ -817,24 +892,22 @@ export default function App() {
               }}
             />
           </CardBoundary>
-          <CardBoundary title="News" resetKey={calendarNonce}>
+          <CardBoundary title="News" resetKey={`${calendarNonce}:${runNonce}`}>
             <NewsFeedCard
               digest={newsDigest}
               items={rawNews}
               source={newsSource}
               loading={newsLoading}
-              meta={newsRankMeta}
               error={newsMeta.errors.length ? `${newsMeta.errors.length} feed(s) failed` : null}
-              sourceCount={newsMeta.sourceCount}
               politicalLens={prefs.politicalLens}
               coverageMode={prefs.coverageMode}
               onToggleLens={toggleLens}
-              onRetry={() => runMorning({ forceRefresh: true })}
+              onRetry={refreshDigest}
               onOpenSettings={() => setShowKeyManager(true)}
             />
           </CardBoundary>
           <div className="space-y-5">
-            <CardBoundary title="Calendar" resetKey={calendarNonce}>
+            <CardBoundary title="Calendar" resetKey={`${calendarNonce}:${runNonce}`}>
               <ScheduleCard
                 id="your-day"
                 events={events}
@@ -845,11 +918,12 @@ export default function App() {
                 connected={calendarMeta.connected}
                 onConnect={() => setShowCalendars(true)}
                 onAddQuickEvent={addQuickEvent}
-                onRetry={() => runMorning({ forceRefresh: true })}
+                onRetry={refreshDigest}
               />
             </CardBoundary>
-            <CardBoundary title="Inbox" resetKey={calendarNonce}>
+            <CardBoundary title="Inbox" resetKey={`${calendarNonce}:${runNonce}`}>
               <TriageCard
+                key={`${account?.id ?? 'local'}:${today}`}
                 id="inbox"
                 triage={triage}
                 loading={triageLoading}

@@ -64,18 +64,30 @@ function Story({ story }) {
 function RawList({ items }) {
   return (
     <ul>
-      {items.map((item, index) => (
-        <li key={`${item.link}-${index}`}>
-          <a href={safeHref(item.link) || '#'} target="_blank" rel="noopener noreferrer" className="group block min-h-16 py-4">
+      {items.map((item, index) => {
+        const href = safeHref(item.link)
+        const body = (
+          <>
             <span className="block text-[0.9375rem] font-medium leading-snug text-[var(--ink)] group-hover:text-[var(--accent)]">
               {item.title}
             </span>
             <span className="metadata mt-1 block truncate">
               {item.source} · {item.time || 'recent'} · {item.category}
             </span>
-          </a>
-        </li>
-      ))}
+          </>
+        )
+        return (
+          <li key={`${item.link}-${index}`}>
+            {href ? (
+              <a href={href} target="_blank" rel="noopener noreferrer" className="group block min-h-16 py-4">
+                {body}
+              </a>
+            ) : (
+              <div className="group block min-h-16 py-4">{body}</div>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -111,7 +123,7 @@ export default function NewsFeedCard({
     <Card>
       <CardHeader
         title="The news"
-        action={<Segmented options={VIEWS} value={view} onChange={setView} size="sm" className="shrink-0" />}
+        action={<Segmented options={VIEWS} value={view} onChange={setView} size="sm" className="shrink-0" ariaLabel="News view" />}
       />
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-6 pt-4">
@@ -140,16 +152,21 @@ export default function NewsFeedCard({
       <div className="flex gap-6 px-6">
         {FILTERS.map((tab) => {
           const active = filter === tab
-          const count =
-            tab === 'All'
-              ? hasAi ? local.length + important.length : items.length
-              : hasAi
-                ? (tab === 'Local' ? local.length : important.length)
-                : items.filter((entry) =>
-                    tab === 'Local'
-                      ? entry.category === 'Local News'
-                      : entry.category !== 'Local News',
-                  ).length
+          // Counts describe the dataset actually on screen: digest stories in
+          // Quick read, raw headlines in Every headline.
+          const count = showDigest
+            ? tab === 'All'
+              ? local.length + important.length
+              : tab === 'Local'
+                ? local.length
+                : important.length
+            : tab === 'All'
+              ? items.length
+              : items.filter((entry) =>
+                  tab === 'Local'
+                    ? entry.category === 'Local News'
+                    : entry.category !== 'Local News',
+                ).length
           return (
             <button
               key={tab}
@@ -186,7 +203,7 @@ export default function NewsFeedCard({
         </div>
       ) : (
         <div className="px-6">
-          {rawForFilter.length ? <RawList items={rawForFilter} /> : <EmptyState onOpenSettings={onOpenSettings} />}
+          {rawForFilter.length ? <RawList items={rawForFilter} /> : <EmptyState onOpenSettings={onOpenSettings} onShowAll={() => setFilter('All')} />}
         </div>
       ))}
 

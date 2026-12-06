@@ -28,9 +28,9 @@ create table if not exists public.user_preferences (
 create table if not exists public.calendar_sources (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  provider text not null,
-  config jsonb not null default '{}'::jsonb,
-  feed_url text,
+  provider text not null check (provider in ('google', 'notion')),
+  config jsonb not null default '{}'::jsonb
+    check (not (config ?| array['token', 'apiKey', 'api_key', 'secret', 'password', 'feed_url', 'calendarUrl', 'url'])),
   database_id text,
   sync_status text not null default 'active',
   last_synced_at timestamptz,
@@ -197,9 +197,32 @@ revoke all on function public.briefr_handle_new_user() from public, anon, authen
 revoke all on function public.briefr_set_updated_at() from public, anon, authenticated;
 
 update public.calendar_sources
-set feed_url = null
-where feed_url is not null;
-
-update public.calendar_sources
 set config = config - 'calendarUrl'
 where config ? 'calendarUrl';
+
+-- Migration 004: secret-capable calendar rows and the legacy feed_url column
+-- go away entirely; both are now pinned by constraints above.
+delete from public.calendar_sources
+where provider not in ('google', 'notion');
+
+update public.calendar_sources
+set config = config - 'token' - 'apiKey' - 'api_key' - 'secret' - 'password' - 'feed_url' - 'calendarUrl' - 'url'
+where config ?| array['token', 'apiKey', 'api_key', 'secret', 'password', 'feed_url', 'calendarUrl', 'url'];
+
+do $$
+begin
+  alter table public.calendar_sources
+    add constraint calendar_sources_provider_check
+    check (provider in ('google', 'notion'));
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter table public.calendar_sources
+    add constraint calendar_sources_config_no_secrets_check
+    check (not (config ?| array['token', 'apiKey', 'api_key', 'secret', 'password', 'feed_url', 'calendarUrl', 'url']));
+exception when duplicate_object then null;
+end $$;
+
+alter table public.calendar_sources drop column if exists feed_url;

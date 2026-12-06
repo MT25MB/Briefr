@@ -41,11 +41,15 @@ export default function CalendarSourcesModal({ connections, onChange, onClose })
   }
 
   const addIcs = () => {
-    if (!icsUrl.trim()) return
+    if (!icsUrl.trim()) {
+      setNotice('Paste an https calendar link first.')
+      return
+    }
     save({
       ics: [...(connections.ics ?? []), { id: `ics_${Date.now()}`, source: icsLabel, url: icsUrl.trim(), proxyUrl: icsProxy.trim() }],
     })
     setIcsUrl('')
+    setIcsProxy('')
     setNotice(`${icsLabel} calendar link added.`)
   }
 
@@ -116,7 +120,7 @@ export default function CalendarSourcesModal({ connections, onChange, onClose })
               className={inputClass}
               value={notionToken}
               onChange={(event) => setNotionToken(event.target.value)}
-              placeholder="Integration token (secret or ntnc_...)"
+              placeholder={connections.notion?.token ? 'Saved token on this device. Leave blank to keep it.' : 'Integration token (secret or ntnc_...)'}
               aria-label="Notion integration token"
             />
             <input
@@ -129,7 +133,10 @@ export default function CalendarSourcesModal({ connections, onChange, onClose })
             <button
               type="button"
               onClick={() => {
-                save({ notion: { ...connections.notion, token: notionToken, databaseId: notionDatabaseId } })
+                // A blank field means "keep the saved token", never "wipe it":
+                // reopening just to fix the database ID must not disconnect.
+                const token = notionToken.trim() ? notionToken.trim() : (connections.notion?.token ?? null)
+                save({ notion: { ...connections.notion, token, databaseId: notionDatabaseId } })
                 setNotice('Notion database saved.')
               }}
               className="inline-flex min-h-12 items-center gap-1.5 rounded-lg bg-[var(--accent-action)] px-3 text-[0.8125rem] font-semibold text-white hover:bg-[var(--accent-action-hover)]"
@@ -188,7 +195,8 @@ export default function CalendarSourcesModal({ connections, onChange, onClose })
             <button
               type="button"
               onClick={addIcs}
-              className="inline-flex min-h-12 items-center gap-1.5 rounded-lg bg-[var(--accent-action)] px-3 text-[0.8125rem] font-semibold text-white hover:bg-[var(--accent-action-hover)]"
+              disabled={!icsUrl.trim()}
+              className="inline-flex min-h-12 items-center gap-1.5 rounded-lg bg-[var(--accent-action)] px-3 text-[0.8125rem] font-semibold text-white hover:bg-[var(--accent-action-hover)] disabled:opacity-40"
             >
               Add calendar link
             </button>
@@ -200,9 +208,9 @@ export default function CalendarSourcesModal({ connections, onChange, onClose })
                   type="button"
                   onClick={() => save({ ics: connections.ics.filter((item) => item.id !== feed.id) })}
                   aria-label={`Remove ${feed.source} calendar link`}
-                  className="text-[var(--faint)] hover:text-[var(--danger)]"
+                  className="inline-flex min-h-12 min-w-12 items-center justify-center text-[var(--faint)] hover:text-[var(--danger)]"
                 >
-                  <Trash2 size={12} />
+                  <Trash2 size={14} />
                 </button>
               </div>
             ))}
@@ -229,7 +237,11 @@ export default function CalendarSourcesModal({ connections, onChange, onClose })
             <button
               type="button"
               onClick={() => {
-                save({ caldav: { proxyUrl: caldavProxy, calendarUrl: caldavUrl } })
+                if (!caldavProxy.trim() || !caldavUrl.trim()) {
+                  setNotice('Add both a proxy URL and a CalDAV calendar URL to save.')
+                  return
+                }
+                save({ caldav: { proxyUrl: caldavProxy.trim(), calendarUrl: caldavUrl.trim() } })
                 setNotice('Apple CalDAV proxy saved.')
               }}
               className="inline-flex min-h-12 items-center gap-1.5 rounded-lg border border-[var(--line)] px-3 text-[0.8125rem] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"

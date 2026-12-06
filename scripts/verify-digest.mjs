@@ -20,7 +20,8 @@ assert.match(runner, /export async function runMorningBriefing/)
 
 assert.match(app, /runMorningDigest/)
 assert.match(app, /CardBoundary/)
-assert.match(app, /onRetry=\{\(\) => runMorning/)
+assert.match(app, /onRetry=\{refreshDigest\}/)
+assert.doesNotMatch(app, /onRetry=\{\(\) => runMorning/)
 assert.doesNotMatch(app, /mockCalendarEvents/)
 
 assert.match(main, /<ErrorBoundary>/)

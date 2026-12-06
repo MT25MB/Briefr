@@ -16,6 +16,7 @@ const required = [
   'dist/_headers',
   'functions/api/rss.js',
   'functions/api/ics.js',
+  'functions/api/_rateLimit.js',
   'api/rssShared.js',
   'api/icsShared.js',
 ]
@@ -44,7 +45,10 @@ const functionFiles = filesIn(resolve(root, 'functions/api'))
   .map((file) => relative(root, file).replaceAll('\\', '/'))
   .filter((file) => file.endsWith('.js'))
   .sort()
-if (functionFiles.join(',') !== 'functions/api/ics.js,functions/api/rss.js') {
+if (
+  functionFiles.join(',') !==
+  'functions/api/_rateLimit.js,functions/api/ics.js,functions/api/rss.js'
+) {
   problems.push(`Unexpected Pages Functions: ${functionFiles.join(', ')}`)
 }
 

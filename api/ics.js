@@ -1,5 +1,6 @@
 // Local/Vercel-compatible adapter for /api/ics. Shared logic lives in icsShared.js.
-import { fetchIcsFeed } from './icsShared.js'
+import { fetchIcsFeed, validateIcsUrl } from './icsShared.js'
+import { assertPublicDns } from './dnsGuard.js'
 
 export { parseIcsFeed, validateIcsUrl } from './icsShared.js'
 
@@ -14,9 +15,22 @@ function requestOptions(searchParams) {
   }
 }
 
+async function guardedFetch(options) {
+  const parsed = validateIcsUrl(options.url)
+  await assertPublicDns(parsed.hostname)
+  return fetchIcsFeed({ ...options, url: parsed.href })
+}
+
 export default async function handler(req, res) {
   const url = new URL(req.url ?? '/', 'http://localhost')
-  const { status, body } = await fetchIcsFeed(requestOptions(url.searchParams))
+  let status
+  let body
+  try {
+    ;({ status, body } = await guardedFetch(requestOptions(url.searchParams)))
+  } catch (error) {
+    status = error.status ?? 400
+    body = { error: error.message ?? 'Calendar link could not be read', items: [] }
+  }
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.setHeader('Cache-Control', 'no-store')
@@ -25,9 +39,19 @@ export default async function handler(req, res) {
 
 export async function onRequest({ request }) {
   const url = new URL(request.url)
-  const { status, body } = await fetchIcsFeed(requestOptions(url.searchParams))
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
-  })
+  try {
+    const { status, body } = await guardedFetch(requestOptions(url.searchParams))
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    })
+  } catch (error) {
+    return new Response(
+      JSON.stringify({ error: error.message ?? 'Calendar link could not be read', items: [] }),
+      {
+        status: error.status ?? 400,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+      },
+    )
+  }
 }

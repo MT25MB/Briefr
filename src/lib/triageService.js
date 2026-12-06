@@ -49,7 +49,18 @@ export function saveTriage(triage) {
   return saved
 }
 
+// In-flight sorts capture the generation at start. Clearing, resetting, or
+// wiping bumps it, so a slow result landing afterwards cannot resurrect
+// triage the user just threw away (in storage or, via the cloud sync effect,
+// in the cloud).
+let triageGeneration = 0
+
+export function invalidateTriageRuns() {
+  triageGeneration += 1
+}
+
 export function clearTriage(date = todayKey()) {
+  invalidateTriageRuns()
   const cleared = emptyTriage(date)
   saveTriage(cleared)
   return cleared
@@ -183,9 +194,15 @@ export async function triageMessages({
   tone = 'Quick Bullets',
   keys = [],
   date = todayKey(),
+  isCurrent,
 } = {}) {
   const input = String(rawText || legacyText || '').trim()
   if (!input) return emptyTriage(date)
+
+  const generation = triageGeneration
+  const superseded = () =>
+    generation !== triageGeneration || (typeof isCurrent === 'function' && !isCurrent())
+  const maybeSave = (result) => (superseded() ? result : saveTriage(result))
 
   const messages = splitMessages(input)
   const fallback = () =>
@@ -194,7 +211,7 @@ export async function triageMessages({
       { source: 'rules', date },
     )
 
-  if (!keys.length) return saveTriage(fallback())
+  if (!keys.length) return maybeSave(fallback())
 
   try {
     const { data } = await runWithRotation({
@@ -204,10 +221,10 @@ export async function triageMessages({
       forceRefresh: true,
       cacheKey: null,
     })
-    return saveTriage(normalizeTriageResult(data, { source: 'ai', date }))
+    return maybeSave(normalizeTriageResult(data, { source: 'ai', date }))
   } catch {
     // 429, invalid key, network error, or malformed JSON, never a dead end.
-    return saveTriage(fallback())
+    return maybeSave(fallback())
   }
 }
 

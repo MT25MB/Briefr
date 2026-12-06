@@ -6,7 +6,10 @@ export function getSession() {
     const raw = localStorage.getItem(SESSION_KEY)
     if (!raw) return null
     const session = JSON.parse(raw)
-    if (!session?.accountId) return null
+    if (!session?.accountId || typeof session.accountId !== 'string') return null
+    // A local-only mirror may only ever claim the local guest scope. Anything
+    // else would let a tampered mirror impersonate a cloud account's data.
+    if (session.localOnly && session.accountId !== 'local') return null
     if (session.expiresAt && session.expiresAt < Date.now()) return null
     return session
   } catch {

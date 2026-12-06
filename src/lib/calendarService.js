@@ -1,6 +1,7 @@
 // Calendar adapters. Tokens stay in this browser; no Briefr server is involved.
 import { dedupeRequest, loadCalendars, loadQuickEvents, saveCalendars, todayKey } from './storage.js'
-import { parseIcsFeed, validateIcsUrl, zonedDayBounds } from '../../api/icsShared.js'
+import { parseIcsFeed, zonedDayBounds } from '../../api/icsShared.js'
+import { fetchWithTimeout } from './httpTimeout.js'
 
 const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events.readonly',
@@ -71,6 +72,21 @@ function randomString() {
 function dedupeCalendar(key, task) {
   return dedupeRequest(`calendar:${key}`, task)
 }
+
+// Dedupe keys must never partition by a credential suffix: two different
+// tokens can share a suffix and would silently share results. Hash the full
+// credential so distinct secrets never collide (in-memory key only).
+function credentialKey(value) {
+  let hash = 5381
+  const text = String(value ?? '')
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0
+  }
+  return hash.toString(36)
+}
+
+// Requests go through fetchWithTimeout (see httpTimeout.js) so no calendar
+// leg can hang the morning run past its deadline.
 
 function base64Url(buffer) {
   const bytes = new Uint8Array(buffer)
@@ -143,7 +159,7 @@ export async function completeGoogleOAuth() {
     if (!verifier) throw new Error('Google sign-in expired. Try again.')
     const clientId = loadCalendars().google.clientId
     const redirectUri = window.location.origin + window.location.pathname
-    const response = await fetch(GOOGLE_TOKEN_URL, {
+    const response = await fetchWithTimeout(GOOGLE_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -186,7 +202,7 @@ export async function startGoogleOAuthPkce({ clientId, redirectUri = window.loca
   window.location.assign(`${GOOGLE_AUTH_URL}?${params}`)
 }
 
-async function readGoogleEvents({ token, date = todayKey() }) {
+async function readGoogleEvents({ token, date = todayKey(), timeoutMs = 10_000 }) {
   if (!token) return []
   const { start, end } = dayBounds(date)
   const items = []
@@ -203,9 +219,10 @@ async function readGoogleEvents({ token, date = todayKey() }) {
       timeZone: localTimeZone(),
       ...(pageToken ? { pageToken } : {}),
     })
-    const response = await fetch(
+    const response = await fetchWithTimeout(
       `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`,
       { headers: { Authorization: `Bearer ${token}` } },
+      timeoutMs,
     )
     if (!response.ok) throw new Error(`Google Calendar could not be read (${response.status})`)
     const data = await response.json()
@@ -234,7 +251,7 @@ async function readGoogleEvents({ token, date = todayKey() }) {
 export function fetchGoogleEvents(args = {}) {
   if (!args.token) return Promise.resolve([])
   const date = args.date ?? todayKey()
-  return dedupeCalendar(`google:${String(args.token).slice(-6)}:${date}`, () => readGoogleEvents(args))
+  return dedupeCalendar(`google:${credentialKey(args.token)}:${date}`, () => readGoogleEvents(args))
 }
 
 // ---------- Notion (integration token or OAuth through a proxy) ----------
@@ -264,7 +281,7 @@ export async function completeNotionOAuth({ proxyUrl }) {
       throw new Error('Notion sign-in did not match. Try again.')
     }
     if (!safeUrl(proxyUrl)) throw new Error('Notion OAuth needs a trusted proxy URL.')
-    const response = await fetch(proxyUrl, {
+    const response = await fetchWithTimeout(proxyUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider: 'notion', code, redirectUri: window.location.origin + window.location.pathname }),
@@ -315,14 +332,15 @@ function overlapsLocalDay(start, end, date) {
   return from <= dayEnd && until >= dayStart
 }
 
-async function readNotionEvents({ token, databaseId, date = todayKey() }) {
+async function readNotionEvents({ token, databaseId, date = todayKey(), timeoutMs = 10_000 }) {
   if (!token || !databaseId) return []
   const headers = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
     'Notion-Version': '2022-06-28',
   }
-  const schemaResponse = await fetch(`${NOTION_API}/databases/${databaseId}`, { headers })
+  const encodedDatabaseId = encodeURIComponent(databaseId)
+  const schemaResponse = await fetchWithTimeout(`${NOTION_API}/databases/${encodedDatabaseId}`, { headers }, timeoutMs)
   if (!schemaResponse.ok) throw new Error(`Notion database could not be read (${schemaResponse.status})`)
   const schema = await schemaResponse.json()
   const properties = schema.properties ?? {}
@@ -351,11 +369,15 @@ async function readNotionEvents({ token, databaseId, date = todayKey() }) {
       page_size: 100,
       ...(cursor ? { start_cursor: cursor } : {}),
     }
-    const queryResponse = await fetch(`${NOTION_API}/databases/${databaseId}/query`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    })
+    const queryResponse = await fetchWithTimeout(
+      `${NOTION_API}/databases/${encodedDatabaseId}/query`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+    )
     if (!queryResponse.ok) throw new Error(`Notion entries could not be read (${queryResponse.status})`)
     const query = await queryResponse.json()
     pages.push(...(query.results ?? []))
@@ -394,7 +416,10 @@ async function readNotionEvents({ token, databaseId, date = todayKey() }) {
 export function fetchNotionEvents(args = {}) {
   if (!args.token || !args.databaseId) return Promise.resolve([])
   const date = args.date ?? todayKey()
-  return dedupeCalendar(`notion:${args.databaseId}:${date}`, () => readNotionEvents(args))
+  return dedupeCalendar(
+    `notion:${credentialKey(args.token)}:${credentialKey(args.databaseId)}:${date}`,
+    () => readNotionEvents(args),
+  )
 }
 
 // ---------- ICS / iCalendar (Apple, Proton, and other calendar links) ----------
@@ -411,33 +436,17 @@ export function parseIcs(text, source = 'Calendar', date = todayKey()) {
   return parseIcsFeed(text, { source, date, timeZone: localTimeZone() }).map((item) => normalizeEvent(item))
 }
 
-async function fetchIcsDirect({ url, date, source }) {
-  const target = validateIcsUrl(url)
-  const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), 8000)
-  try {
-    const response = await fetch(target.href, {
-      signal: controller.signal,
-      headers: { Accept: 'text/calendar, text/plain, */*' },
-    })
-    if (!response.ok) throw new Error(`Calendar link could not be read (${response.status})`)
-    const text = await response.text()
-    return parseIcsFeed(text, { source, date, timeZone: localTimeZone() })
-  } catch (error) {
-    if (error.name === 'AbortError') throw new Error('Calendar link timed out')
-    throw new Error('Calendar link could not be read directly')
-  } finally {
-    window.clearTimeout(timeout)
-  }
-}
-
-async function itemsFromIcsService({ url, date, source, proxyUrl }) {
+async function itemsFromIcsService({ url, date, source, proxyUrl, timeoutMs = 15_000 }) {
   if (proxyUrl && safeUrl(proxyUrl)) {
-    const response = await fetch(proxyUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url, date, source, timeZone: localTimeZone() }),
-    })
+    const response = await fetchWithTimeout(
+      proxyUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, date, source, timeZone: localTimeZone() }),
+      },
+      timeoutMs,
+    )
     if (!response.ok) throw new Error(`Calendar proxy could not read the feed (${response.status})`)
     const data = await response.json().catch(() => null)
     if (Array.isArray(data?.items)) return data.items
@@ -447,20 +456,18 @@ async function itemsFromIcsService({ url, date, source, proxyUrl }) {
     return []
   }
 
+  // The edge function is the only fetch path: it revalidates redirects and
+  // caps the upstream body. A direct browser fetch would bypass those
+  // protections, so service failures surface as errors instead of falling back.
   const params = new URLSearchParams({ url, date, source, timeZone: localTimeZone() })
-  try {
-    const response = await fetch(`/api/ics?${params}`)
-    const data = await response.json().catch(() => null)
-    if (!response.ok) throw new Error(data?.error ?? `Calendar link could not be read (${response.status})`)
-    return data?.items ?? []
-  } catch {
-    // Vite dev has no Pages Functions; try the same validated fetch in-browser.
-    return fetchIcsDirect({ url, date, source })
-  }
+  const response = await fetchWithTimeout(`/api/ics?${params}`, {}, timeoutMs)
+  const data = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(data?.error ?? `Calendar link could not be read (${response.status})`)
+  return data?.items ?? []
 }
 
-async function readIcsEvents({ url, source = 'Apple', date = todayKey(), proxyUrl = '' }) {
-  const items = await itemsFromIcsService({ url, date, source, proxyUrl })
+async function readIcsEvents({ url, source = 'Apple', date = todayKey(), proxyUrl = '', timeoutMs }) {
+  const items = await itemsFromIcsService({ url, date, source, proxyUrl, timeoutMs })
   return items.map((item) => normalizeEvent({ ...item, source }))
 }
 
@@ -468,19 +475,19 @@ export function fetchIcsEvents(args = {}) {
   if (!args.url) return Promise.resolve([])
   const date = args.date ?? todayKey()
   return dedupeCalendar(
-    `ics:${args.url}:${date}:${args.source ?? 'Apple'}`,
+    `ics:${credentialKey(args.url)}:${date}:${args.source ?? 'Apple'}`,
     () => readIcsEvents(args),
   )
 }
 
-async function readCaldavEvents({ proxyUrl, calendarUrl, date = todayKey(), source = 'Apple' }) {
+async function readCaldavEvents({ proxyUrl, calendarUrl, date = todayKey(), source = 'Apple', timeoutMs = 15_000 }) {
   if (!proxyUrl || !calendarUrl) return []
   if (!safeUrl(proxyUrl)) throw new Error('Add an HTTPS CalDAV proxy address. Local http is allowed for development.')
-  const response = await fetch(proxyUrl, {
+  const response = await fetchWithTimeout(proxyUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider: 'caldav', calendarUrl, date, timeZone: localTimeZone() }),
-  })
+  }, timeoutMs)
   if (!response.ok) throw new Error(`CalDAV proxy could not be read (${response.status})`)
   const contentType = response.headers.get('Content-Type') ?? ''
   if (contentType.includes('json')) {
@@ -493,7 +500,10 @@ async function readCaldavEvents({ proxyUrl, calendarUrl, date = todayKey(), sour
 export function fetchCaldavEvents(args = {}) {
   if (!args.proxyUrl || !args.calendarUrl) return Promise.resolve([])
   const date = args.date ?? todayKey()
-  return dedupeCalendar(`caldav:${args.calendarUrl}:${date}`, () => readCaldavEvents(args))
+  return dedupeCalendar(
+    `caldav:${credentialKey(args.calendarUrl)}:${credentialKey(args.proxyUrl)}:${date}`,
+    () => readCaldavEvents(args),
+  )
 }
 
 // ---------- Unified view ----------

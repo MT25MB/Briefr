@@ -14,7 +14,7 @@ export function validateIcsUrl(raw) {
   if (parsed.protocol !== 'https:') {
     throw Object.assign(new Error('Only https calendar links are allowed'), { status: 400 })
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   const blocked =
     host === 'localhost' ||
     host === '0.0.0.0' ||
@@ -32,9 +32,44 @@ export function validateIcsUrl(raw) {
     /^0[xX][0-9a-fA-F]+$/.test(host) ||
     // Any IPv6 literal (loopback, ULA fc00::/7, link-local fe80::/10, or a
     // public literal Workers cannot verify here) is rejected.
-    host.includes(':')
+    host.includes(':') ||
+    // Wildcard-DNS services that resolve embedded addresses to loopback or
+    // private ranges (lvh.me, nip.io, sslip.io, xip.io).
+    host === 'lvh.me' ||
+    host.endsWith('.lvh.me') ||
+    host.endsWith('.nip.io') ||
+    host.endsWith('.sslip.io') ||
+    host.endsWith('.xip.io') ||
+    (() => {
+      const embedded = host.match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/)
+      return embedded ? isPrivateAddress(embedded[1]) : false
+    })()
   if (blocked) throw Object.assign(new Error('Private addresses are not allowed'), { status: 400 })
   return parsed
+}
+
+// Pure address classification shared with the Node adapter, which resolves
+// hostnames with DNS before fetching. Workers cannot do that check here.
+export function isPrivateAddress(address) {
+  const value = String(address ?? '').toLowerCase()
+  if (value.includes(':')) {
+    if (value === '::1' || value === '::') return true
+    const mapped = value.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+    if (mapped) return isPrivateAddress(mapped[1])
+    return /^(fc|fd|fe[89ab])/.test(value)
+  }
+  const parts = value.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true
+  const [a, b] = parts
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 192 && b === 168) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  )
 }
 
 // Re-validate every redirect hop; a public link must not reach a private host.
@@ -71,7 +106,10 @@ async function readCappedText(response, maxBytes) {
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > maxBytes) return null
+      if (total > maxBytes) {
+        await reader.cancel?.().catch(() => {})
+        return null
+      }
       text += decoder.decode(value, { stream: true })
     }
     text += decoder.decode()
@@ -249,12 +287,27 @@ function unescapeIcsText(value) {
     .replace(/\u0000/g, '\\')
 }
 
-function rruleMatches(rule, original, candidate, timeZone) {
+// Step by whole calendar months from the original date, clamping the day to
+// the target month. Anchoring on the original avoids drift (Jan 31 -> Feb 28
+// -> Mar 28) that cursor-relative stepping would introduce.
+function addCalendarMonths(date, months, timeZone, allDay) {
+  const p = allDay ? utcParts(date) : partsInZone(date, timeZone)
+  const total = p.year * 12 + (p.month - 1) + months
+  const year = Math.floor(total / 12)
+  const month = (total % 12) + 1
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const day = Math.min(p.day, daysInMonth)
+  if (allDay) return new Date(Date.UTC(year, month - 1, day))
+  const stamp = `${year}${pad(month)}${pad(day)}T${pad(p.hour)}${pad(p.minute)}${pad(p.second)}`
+  return zonedWallTimeToDate(stamp, timeZone)
+}
+
+function rruleMatches(rule, original, candidate, timeZone, cachedOriginalParts) {
   const frequency = rule.FREQ ?? ''
   const interval = Math.max(1, Number(rule.INTERVAL) || 1)
   const days = new Set((rule.BYDAY ?? '').split(',').filter(Boolean))
   const candidateParts = partsInZone(candidate, timeZone)
-  const originalParts = partsInZone(original, timeZone)
+  const originalParts = cachedOriginalParts ?? partsInZone(original, timeZone)
   const dayDiff = Math.round((candidate - original) / DAY_MS)
   const monthDiff = (candidateParts.year - originalParts.year) * 12 + candidateParts.month - originalParts.month
 
@@ -274,7 +327,7 @@ function rruleMatches(rule, original, candidate, timeZone) {
   return false
 }
 
-function occurrencesFor(event, bounds, timeZone) {
+function occurrencesFor(event, bounds, timeZone, budget) {
   const original = parseIcsDate(event.start, event.params, timeZone)
   if (Number.isNaN(original.date.getTime())) return []
   const declaredDuration = event.duration ? parseDurationMs(event.duration) : null
@@ -318,6 +371,30 @@ function occurrencesFor(event, bounds, timeZone) {
   })
   const found = []
   let seen = 0
+  let iterations = 0
+  // Hard budgets: one event may never loop unboundedly, and one feed may not
+  // multiply a slow rule across hundreds of events.
+  const MAX_EVENT_ITERATIONS = 10_000
+  const originalParts = partsInZone(original.date, timeZone)
+  const interval = Math.max(1, Number(rule.INTERVAL) || 1)
+  const byDay = new Set((rule.BYDAY ?? '').split(',').filter(Boolean))
+  const anchored =
+    (rule.FREQ === 'YEARLY' && !rule.BYDAY && !rule.BYMONTHDAY && !rule.BYMONTH) ||
+    (rule.FREQ === 'MONTHLY' && !rule.BYDAY && !rule.BYMONTHDAY)
+  let stepIndex = 0
+  const advance = (cursor) => {
+    if (daysBack > 0) return addCalendarDays(cursor, 1, timeZone, original.allDay)
+    if (anchored) {
+      stepIndex += 1
+      const months = rule.FREQ === 'YEARLY' ? stepIndex * interval * 12 : stepIndex * interval
+      return addCalendarMonths(original.date, months, timeZone, original.allDay)
+    }
+    if (rule.FREQ === 'DAILY') return addCalendarDays(cursor, interval, timeZone, original.allDay)
+    if (rule.FREQ === 'WEEKLY' && !byDay.size) {
+      return addCalendarDays(cursor, 7 * interval, timeZone, original.allDay)
+    }
+    return addCalendarDays(cursor, 1, timeZone, original.allDay)
+  }
   // Unbounded rules can start years ago. Jump close to today without changing
   // COUNT semantics for rules that use COUNT.
   const daysBack =
@@ -327,11 +404,16 @@ function occurrencesFor(event, bounds, timeZone) {
     : new Date(original.date)
   for (
     let cursor = initial;
-    cursor <= bounds.end && seen < 800;
-    cursor = addCalendarDays(cursor, 1, timeZone, original.allDay)
+    cursor <= bounds.end && seen < 800 && iterations < MAX_EVENT_ITERATIONS;
+    cursor = advance(cursor)
   ) {
+    iterations += 1
+    if (budget) {
+      if (budget.remaining <= 0) break
+      budget.remaining -= 1
+    }
     if (until && cursor > until) break
-    if (cursor < original.date || !rruleMatches(rule, original.date, cursor, timeZone)) continue
+    if (cursor < original.date || !rruleMatches(rule, original.date, cursor, timeZone, originalParts)) continue
     seen += 1
     if (seen > count) break
     if (exdates.has(dayKey(cursor, original.allDay))) continue
@@ -422,6 +504,7 @@ export function parseIcsFeed(text, { source = 'Calendar', date, timeZone = 'UTC'
     overrideExdates.set(entry.uid, list)
   })
 
+  const feedBudget = { remaining: 50_000 }
   return parsed.flatMap((event) => {
     if (String(event.status).toUpperCase() === 'CANCELLED') return []
     const effective = event.recurrenceId
@@ -430,7 +513,7 @@ export function parseIcsFeed(text, { source = 'Calendar', date, timeZone = 'UTC'
           ...event,
           exdates: [...event.exdates, ...(overrideExdates.get(event.uid) ?? [])],
         }
-    return occurrencesFor(effective, bounds, timeZone).map((occurrence, occurrenceIndex) => ({
+    return occurrencesFor(effective, bounds, timeZone, feedBudget).map((occurrence, occurrenceIndex) => ({
       id: `${String(source).toLowerCase()}-${event.uid}-${occurrenceIndex}-${occurrence.start.toISOString()}`,
       source,
       title: event.title,

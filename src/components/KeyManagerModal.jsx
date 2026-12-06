@@ -93,10 +93,17 @@ export function KeyEditor({ keys, onChange, onPing, onSimulateRateLimit, compact
 
   const ping = async (key) => {
     setTestingId(key.id)
-    const result = await onPing(key)
-    if (result?.key) onChange(keys.map((item) => (item.id === key.id ? result.key : item)))
-    setTestingId(null)
-    setNotice(result?.message ?? 'Test finished.')
+    try {
+      // App owns persistence of the ping result (functional update by id).
+      // Re-applying it here from this stale keys snapshot would drop or
+      // resurrect keys changed while the ping was in flight.
+      const result = await onPing(key)
+      setNotice(result?.message ?? 'Test finished.')
+    } catch (error) {
+      setNotice(error.message ?? 'Test failed.')
+    } finally {
+      setTestingId(null)
+    }
   }
 
   const moveKey = (index, direction) => {
@@ -138,6 +145,8 @@ export function KeyEditor({ keys, onChange, onPing, onSimulateRateLimit, compact
             onChange={(event) => setApiKey(event.target.value)}
             onKeyDown={(event) => event.key === 'Enter' && addKey()}
             placeholder={provider === 'ollama' ? 'Not needed for a local model' : 'Paste the key here'}
+            aria-label="API key"
+            autoComplete="off"
             className="field min-h-12 pr-12 font-mono placeholder:font-sans"
           />
           <button
@@ -154,6 +163,7 @@ export function KeyEditor({ keys, onChange, onPing, onSimulateRateLimit, compact
           onChange={(event) => setLabel(event.target.value)}
           onKeyDown={(event) => event.key === 'Enter' && addKey()}
           placeholder="Name (optional)"
+          aria-label="Key name (optional)"
           className="field min-h-12"
         />
       </div>
@@ -263,7 +273,7 @@ export function KeyEditor({ keys, onChange, onPing, onSimulateRateLimit, compact
       {!compact && (
         <p className="metadata mt-4">Keys rotate automatically after a rate limit. Free tiers have limits, so keep sensitive text out of prompts.</p>
       )}
-      {notice && <p className="mt-2 text-[0.8125rem] font-medium text-[var(--success)]">{notice}</p>}
+      {notice && <p role="status" className="mt-2 text-[0.8125rem] font-medium text-[var(--success)]">{notice}</p>}
     </div>
   )
 }
@@ -395,6 +405,7 @@ export default function KeyManagerModal({
                 value={theme.charAt(0).toUpperCase() + theme.slice(1)}
                 onChange={(value) => onThemeChange?.(value.toLowerCase())}
                 className="mt-2"
+                ariaLabel="Appearance"
               />
             </div>
 
@@ -442,15 +453,17 @@ export default function KeyManagerModal({
 
           <div className="mt-6 border-t border-[var(--line)] pt-5">
             <p className="text-[0.875rem] font-semibold text-[var(--ink)]">Today's briefing</p>
-            {meta ? (
+            {meta?.provider || meta?.model || meta?.keyLabel ? (
               <p className="metadata mt-2">
-                {meta.provider} · {meta.model} via {meta.keyLabel}
+                {[meta.provider, meta.model, meta.keyLabel && `via ${meta.keyLabel}`].filter(Boolean).join(' · ')}
                 {meta.rotatedCount > 0 && ` · ${meta.rotatedCount} rotations`}
                 {meta.cached && ' · saved earlier'}
                 {meta.rotationNote && ` · ${meta.rotationNote}`}
               </p>
             ) : (
-              <p className="metadata mt-2">Using built-in outfit advice.</p>
+              <p className="metadata mt-2">
+                Using built-in outfit advice.{meta?.rotationNote ? ` ${meta.rotationNote}` : ''}
+              </p>
             )}
             <p className="metadata mt-2 truncate font-mono">Saved as: {cacheKey}</p>
             <button type="button" onClick={onForceRefresh} className="quiet-button mt-4">

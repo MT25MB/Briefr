@@ -18,6 +18,20 @@ function string(value = '') {
   return String(value ?? '').slice(0, 500)
 }
 
+// Saves are delete-then-insert, so two overlapping saves can interleave into
+// duplicated or stale rows. Serialize per user+table with a promise chain.
+const saveChains = new Map()
+
+function serialized(key, task) {
+  const previous = saveChains.get(key) ?? Promise.resolve()
+  const next = previous.catch(() => {}).then(task)
+  saveChains.set(key, next)
+  next.finally(() => {
+    if (saveChains.get(key) === next) saveChains.delete(key)
+  })
+  return next
+}
+
 export function publicPreferences(prefs = {}) {
   return {
     location: string(prefs.location ?? DEFAULT_PREFS.location),
@@ -102,7 +116,7 @@ function calendarRows(userId, calendars = {}) {
   return rows
 }
 
-function toCalendarConfig(rows = []) {
+export function toCalendarConfig(rows = []) {
   const calendars = {
     google: { clientId: '' },
     notion: { token: null, databaseId: '', clientId: '', redirectUri: '', proxyUrl: '' },
@@ -118,17 +132,9 @@ function toCalendarConfig(rows = []) {
       calendars.notion.redirectUri = config.redirectUri ?? ''
       calendars.notion.proxyUrl = config.proxyUrl ?? ''
     }
-    if (row.provider === 'apple' || row.provider === 'proton') {
-      calendars.ics.push({
-        id: config.id ?? row.id,
-        source: config.source ?? (row.provider === 'proton' ? 'Proton' : 'Apple'),
-        url: row.feed_url ?? '',
-      })
-    }
-    if (row.provider === 'caldav') {
-      calendars.caldav.proxyUrl = config.proxyUrl ?? ''
-      calendars.caldav.calendarUrl = config.calendarUrl ?? ''
-    }
+    // Apple/Proton/CalDAV rows are never resurrected from the cloud: their
+    // URLs are bearer capabilities that only ever live in this browser. A
+    // legacy row may still carry a feed_url; it is deliberately ignored.
   })
   return calendars
 }
@@ -166,7 +172,12 @@ export async function loadCloudData(userId) {
   }
 }
 
-export async function saveCloudData(userId, { prefs = {}, calendars = {} } = {}) {
+export function saveCloudData(userId, data = {}) {
+  if (!userId) return Promise.resolve()
+  return serialized(`calendars:${userId}`, () => saveCloudDataNow(userId, data))
+}
+
+async function saveCloudDataNow(userId, { prefs = {}, calendars = {} } = {}) {
   const supabase = await getSupabase()
   if (!supabase || !userId) return
 
@@ -276,7 +287,12 @@ export async function loadCloudTriage(userId, date) {
   return cloudTriageFromRows(data, date)
 }
 
-export async function saveCloudTriage(userId, triage) {
+export function saveCloudTriage(userId, triage) {
+  if (!userId || !triage?.dateKey) return Promise.resolve()
+  return serialized(`triage:${userId}:${triage.dateKey}`, () => saveCloudTriageNow(userId, triage))
+}
+
+async function saveCloudTriageNow(userId, triage) {
   const supabase = await getSupabase()
   if (!supabase || !userId || !triage?.dateKey) return
   const { error: deleteError } = await supabase
@@ -297,11 +313,16 @@ export async function saveCloudTriage(userId, triage) {
   }
 }
 
-export async function clearCloudTriage(userId, date) {
-  const supabase = await getSupabase()
-  if (!supabase || !userId) return
-  const { error } = await supabase.from(TRIAGE_TABLE).delete().eq('user_id', userId).eq('day', date)
-  if (error) throw new Error(error.message)
+export function clearCloudTriage(userId, date) {
+  if (!userId) return Promise.resolve()
+  // Share the save chain so a clear cannot land before an in-flight save
+  // that would then resurrect the cleared rows.
+  return serialized(`triage:${userId}:${date}`, async () => {
+    const supabase = await getSupabase()
+    if (!supabase) return
+    const { error } = await supabase.from(TRIAGE_TABLE).delete().eq('user_id', userId).eq('day', date)
+    if (error) throw new Error(error.message)
+  })
 }
 
 // ---------- Export / local cache ----------

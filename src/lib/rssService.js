@@ -1,5 +1,6 @@
 // Feed presets + parallel fetching through the stateless /api/rss endpoint.
 import { dedupeRequest, getCachedResponse, setCachedResponse } from './storage.js'
+import { fetchWithTimeout } from './httpTimeout.js'
 const googleNews = (query) =>
   `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:1d`)}&hl=en-US&gl=US&ceid=US:en`
 
@@ -113,7 +114,14 @@ async function fetchOneFeed(feed) {
   if (cached) return withFeedMeta(cached, feed)
 
   return dedupeRequest(key, async () => {
-    const response = await fetch(`/api/rss?url=${encodeURIComponent(feed.url)}`)
+    let response
+    try {
+      // The edge leg gets a longer deadline than direct APIs: the Function
+      // itself may spend up to 8s on the upstream feed.
+      response = await fetchWithTimeout(`/api/rss?url=${encodeURIComponent(feed.url)}`, {}, 15_000)
+    } catch (error) {
+      throw new Error(error.message === 'Request timed out' ? `${feed.label}: timed out` : error.message)
+    }
     if (!response.ok) throw new Error(`${feed.label} (${response.status})`)
     const data = await response.json()
     if (data.error) throw new Error(`${feed.label}: ${data.error}`)

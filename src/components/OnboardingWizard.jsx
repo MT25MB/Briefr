@@ -182,6 +182,7 @@ export default function OnboardingWizard({
                   value={settings.sensitivity}
                   onChange={(value) => onChange({ sensitivity: value })}
                   className="mt-3 w-full sm:w-auto"
+                  ariaLabel="Cold sensitivity"
                 />
               </div>
 
@@ -196,6 +197,7 @@ export default function OnboardingWizard({
                         key={item.label}
                         type="button"
                         onClick={() => onChange({ commute: item.label })}
+                        aria-pressed={active}
                         className={`rounded-xl border p-3 text-left transition-colors ${
                           active ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--line)] hover:bg-[var(--paper)]'
                         }`}
@@ -229,6 +231,7 @@ export default function OnboardingWizard({
                       key={pack.id}
                       type="button"
                       onClick={() => toggleTopic(pack.id)}
+                      aria-pressed={active}
                       className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors ${
                         active ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--line)] hover:bg-[var(--paper)]'
                       }`}
@@ -327,9 +330,9 @@ export default function OnboardingWizard({
                           type="button"
                           onClick={() => onChange({ feeds: settings.feeds.filter((item) => item !== feed) })}
                           aria-label={`Remove ${feed}`}
-                          className="text-[var(--faint)] hover:text-[var(--danger)]"
+                          className="inline-flex min-h-12 min-w-12 items-center justify-center text-[var(--faint)] hover:text-[var(--danger)]"
                         >
-                          <Trash2 size={12} />
+                          <Trash2 size={14} />
                         </button>
                       </div>
                     ))}

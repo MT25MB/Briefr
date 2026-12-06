@@ -1,7 +1,7 @@
 // One auth interface for two modes: Supabase cloud or a first-class local guest.
 // Only publishable env values are used. Never put a service-role key in VITE_*.
 import { clearSession, getSession as getStoredSession, setSession } from './session.js'
-import { copyAnonymousDataToScope } from './storage.js'
+import { copyAnonymousDataToScope, wipeScope } from './storage.js'
 
 const URL = import.meta.env?.VITE_SUPABASE_URL
 const ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY
@@ -271,14 +271,22 @@ export function continueLocalOnly() {
 }
 
 export async function deleteAccount() {
+  // Capture the scope before clearing anything: once the session mirror is
+  // gone, getActiveAccountId() is empty and a scoped wipe would miss every
+  // briefr_<uid>_* key (API keys, calendar tokens) this account owns.
+  const accountId = getStoredSession()?.accountId ?? ''
   const client = await getClient()
-  if (!client) {
+  try {
+    if (client) {
+      const { error } = await client.rpc('delete_own_account')
+      if (error) throw new Error(error.message)
+      // Drop the Supabase session token from this browser too.
+      await client.auth.signOut().catch(() => {})
+    }
+  } finally {
     mirror(null)
-    return
+    if (accountId) wipeScope(accountId)
   }
-  const { error } = await client.rpc('delete_own_account')
-  if (error) throw new Error(error.message)
-  mirror(null)
 }
 
 // Existing call sites use onAuthChange; the shared name is onAuthStateChange.

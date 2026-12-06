@@ -29,19 +29,33 @@ function Metric({ label, value }) {
 export default function WeatherOutfitCard({
   weather,
   wardrobe,
+  loading = false,
   error = null,
   onRetry,
   preferences = {},
 }) {
-  const [selected, setSelected] = useState(0)
-  const selectedHour = weather.hourly[Math.min(selected, Math.max(weather.hourly.length - 1, 0))]
+  // Selection is stored by hour timestamp, not index: a refresh that shifts
+  // the API start index (or returns fewer hours) can never resurrect a stale
+  // position or point at a different clock hour.
+  const [selectedIso, setSelectedIso] = useState(null)
+  const selectedIndex = Math.max(weather.hourly.findIndex((hour) => hour.iso === selectedIso), 0)
+  const selectedHour = weather.hourly[selectedIndex] ?? null
+
+  const focusHour = (index) => {
+    const hour = weather.hourly[index]
+    if (!hour) return
+    setSelectedIso(hour.iso)
+    document.querySelector(`[data-hour-index="${index}"]`)?.focus()
+  }
 
   return (
     <Card>
       <CardHeader
         title="Weather & outfit"
         action={
-          <p className="metadata min-w-0 truncate">{weather.locationLabel}</p>
+          <p className="metadata min-w-0 truncate">
+            {loading ? 'Refreshing… ' : ''}{weather.locationLabel}
+          </p>
         }
       />
 
@@ -84,30 +98,47 @@ export default function WeatherOutfitCard({
             <h3 className="reading-title">Next 24 hours</h3>
             <p className="metadata hidden sm:block">Tap an hour for detail</p>
           </div>
-          <div className="no-scrollbar mt-3 flex gap-1 overflow-x-auto pb-1">
-            {weather.hourly.map((hour, index) => {
-              const active = index === Math.min(selected, weather.hourly.length - 1)
-              return (
-                <button
-                  key={hour.iso}
-                  type="button"
-                  onClick={() => setSelected(index)}
-                  aria-pressed={active}
-                  aria-label={`${hour.time}, ${hour.temp} degrees, ${hour.precip}% chance of rain`}
-                  className={`flex min-h-16 min-w-[58px] flex-1 flex-col items-center gap-1 rounded-lg px-1 py-2 ${
-                    active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--paper)]'
-                  }`}
-                >
-                  <span className="metadata tnum">{hour.time}</span>
-                  <WeatherIcon kind={hour.icon} className={hour.precip >= 50 ? 'text-[var(--accent)]' : 'text-[var(--faint)]'} />
-                  <span className="tnum text-[0.875rem] font-semibold text-[var(--ink)]">{hour.temp}°</span>
-                  <span className="metadata tnum">{hour.precip ? `${hour.precip}%` : '·'}</span>
-                </button>
-              )
-            })}
-          </div>
+          {weather.hourly.length ? (
+            <div
+              className="no-scrollbar mt-3 flex gap-1 overflow-x-auto pb-1"
+              role="group"
+              aria-label="Hours"
+              onKeyDown={(event) => {
+                const last = weather.hourly.length - 1
+                if (event.key === 'ArrowRight') { event.preventDefault(); focusHour(Math.min(selectedIndex + 1, last)) }
+                else if (event.key === 'ArrowLeft') { event.preventDefault(); focusHour(Math.max(selectedIndex - 1, 0)) }
+                else if (event.key === 'Home') { event.preventDefault(); focusHour(0) }
+                else if (event.key === 'End') { event.preventDefault(); focusHour(last) }
+              }}
+            >
+              {weather.hourly.map((hour, index) => {
+                const active = index === selectedIndex
+                return (
+                  <button
+                    key={hour.iso}
+                    type="button"
+                    data-hour-index={index}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setSelectedIso(hour.iso)}
+                    aria-pressed={active}
+                    aria-label={`${hour.time}, ${hour.temp} degrees, ${hour.precip}% chance of rain`}
+                    className={`flex min-h-16 min-w-[58px] flex-1 flex-col items-center gap-1 rounded-lg px-1 py-2 ${
+                      active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--paper)]'
+                    }`}
+                  >
+                    <span className="metadata tnum">{hour.time}</span>
+                    <WeatherIcon kind={hour.icon} className={hour.precip >= 50 ? 'text-[var(--accent)]' : 'text-[var(--faint)]'} />
+                    <span className="tnum text-[0.875rem] font-semibold text-[var(--ink)]">{hour.temp}°</span>
+                    <span className="metadata tnum">{hour.precip ? `${hour.precip}%` : '·'}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="metadata mt-3">No hourly forecast available right now.</p>
+          )}
           {selectedHour && (
-            <p className="metadata tnum mt-3 flex flex-wrap gap-x-4 gap-y-1">
+            <p aria-live="polite" className="metadata tnum mt-3 flex flex-wrap gap-x-4 gap-y-1">
               <span className="font-semibold text-[var(--muted)]">{selectedHour.time}</span>
               <span>{selectedHour.condition}</span>
               <span>Feels {selectedHour.feelsLike}°</span>
@@ -124,12 +155,16 @@ export default function WeatherOutfitCard({
 
           <ol className="mt-5">
             {wardrobe.wardrobeTimeline.map((entry, index) => {
-              const window = weather.windows[index]
+              // Pair by window label, never by position: reordered AI output
+              // must not borrow another window's rain chance.
+              const window =
+                weather.windows.find((candidate) => candidate.label === entry.timeWindow || candidate.timeWindow === entry.timeWindow) ??
+                null
               return (
                 <li key={entry.timeWindow ?? index} className="flex gap-4 py-4">
                   <span className="metadata w-20 shrink-0 pt-0.5 font-semibold text-[var(--muted)]">{entry.timeWindow}</span>
                   <div className="min-w-0 flex-1">
-                    <p className="metadata tnum">{window?.precipMax ?? 0}% rain · {entry.tempSummary}</p>
+                    <p className="metadata tnum">{window ? `${window.precipMax}% rain · ` : ''}{entry.tempSummary}</p>
                     <p className="mt-2 max-w-prose text-[0.9375rem] leading-relaxed text-[var(--ink)]">{entry.outfit}</p>
                     {(entry.gearTags ?? []).length > 0 && (
                       <p className="metadata mt-2">{(entry.gearTags ?? []).join(' · ')}</p>

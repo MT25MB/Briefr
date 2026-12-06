@@ -138,27 +138,39 @@ export async function runWithRotation({
   }
 
   let workingKeys = keys.map((key) => ({ ...key }))
+  // Keys present in storage when the run starts must stay deleted if removed
+  // mid-run. Keys that were never saved (in-memory-only callers) still get
+  // their status persisted below.
+  const baselineIds = new Set(loadKeys().map((key) => key.id))
   let rotatedCount = 0
   let rotationNote = null
   const note = (text) => {
     rotationNote = text
   }
   const persist = () => {
-    // Merge only status fields by key id: overlapping runs must not overwrite
-    // each other's cooldown state from a stale snapshot.
+    // Merge only status fields by key id over what is stored right now.
+    // Two rules keep overlapping runs safe:
+    // - keys absent from storage (deleted or reset mid-run) stay deleted;
+    // - status merges monotonically by severity, so a later run holding a
+    //   stale snapshot cannot downgrade an invalid key back to cooldown.
+    const rank = { ready: 0, cooldown: 1, daily: 2, invalid: 3 }
+    const triple = (item) => ({
+      cooldownUntil: item.cooldownUntil ?? null,
+      dailyExhausted: Boolean(item.dailyExhausted),
+      lastError: item.lastError ?? null,
+    })
     const stored = loadKeys()
     const merged = stored.map((key) => {
       const changed = workingKeys.find((item) => item.id === key.id)
-      return changed
-        ? {
-            ...key,
-            cooldownUntil: changed.cooldownUntil,
-            dailyExhausted: changed.dailyExhausted,
-            lastError: changed.lastError,
-          }
-        : key
+      if (!changed) return key
+      const winner = rank[getKeyStatus(changed)] >= rank[getKeyStatus(key)] ? changed : key
+      return { ...key, ...triple(winner) }
     })
-    for (const key of workingKeys) if (!merged.some((item) => item.id === key.id)) merged.push(key)
+    for (const key of workingKeys) {
+      if (!baselineIds.has(key.id) && !merged.some((item) => item.id === key.id)) {
+        merged.push({ ...key, ...triple(key) })
+      }
+    }
     saveKeys(merged)
     onKeysChange?.(merged.map((key) => ({ ...key })))
   }

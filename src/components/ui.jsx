@@ -1,6 +1,6 @@
-export function Card({ id, className = '', children }) {
+export function Card({ id, className = '', tabIndex, children }) {
   return (
-    <section id={id} className={`bg-[var(--surface)] ${className}`}>
+    <section id={id} tabIndex={tabIndex} className={`bg-[var(--surface)] ${className}`}>
       {children}
     </section>
   )
@@ -15,9 +15,9 @@ export function CardHeader({ title, action }) {
   )
 }
 
-export function Segmented({ options, value, onChange, size = 'md', className = '' }) {
+export function Segmented({ options, value, onChange, size = 'md', className = '', ariaLabel }) {
   return (
-    <div className={`inline-flex items-center ${className}`}>
+    <div role="group" aria-label={ariaLabel} className={`inline-flex items-center ${className}`}>
       {options.map((item) => {
         const option = typeof item === 'object' ? item.value : item
         const label = typeof item === 'object' ? item.label : item

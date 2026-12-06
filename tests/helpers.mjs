@@ -22,6 +22,9 @@ globalThis.window = {
   },
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (id) => clearTimeout(id),
+  dispatchEvent: () => true,
+  addEventListener() {},
+  removeEventListener() {},
 }
 
 export function resetStorage() {

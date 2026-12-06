@@ -58,6 +58,10 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
             setNotice('Check your email to confirm, then sign in.')
             return
           }
+          if (!result) {
+            setError('Sign-up did not return an account. Please try again.')
+            return
+          }
           onChange(result)
           setNotice('Your account is ready.')
         },
@@ -69,6 +73,10 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
       (result) => {
         if (result?.needsMagicLink) {
           setNotice('Check your email for a sign-in link.')
+          return
+        }
+        if (!result) {
+          setError('Sign-in did not return an account. Your session may have expired; please try again.')
           return
         }
         onChange(result)
@@ -85,15 +93,20 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
       const link = document.createElement('a')
       link.href = url
       link.download = `briefr-data-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
       link.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => {
+        link.remove()
+        URL.revokeObjectURL(url)
+      }, 100)
       setNotice('Your data file is downloading. Secrets are hidden.')
     } catch (caught) {
       setError(caught.message)
     }
   }
 
-  const removeAccount = () =>
+  const removeAccount = () => {
+    if (!window.confirm('Delete your account and all Briefr data on this device? This cannot be undone.')) return
     run(
       () => deleteAccount(),
       () => {
@@ -102,6 +115,7 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
         setNotice('Account and local data removed.')
       },
     )
+  }
 
   return (
     <Modal
@@ -124,6 +138,7 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
                 <button
                   key={key}
                   type="button"
+                  disabled={busy || !isCloudConfigured}
                   onClick={() => {
                     setMode(key)
                     setError('')
@@ -141,26 +156,27 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
             </div>
 
             {mode === 'signup' && (
-              <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name (optional)" aria-label="Your name" />
+              <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name (optional)" aria-label="Your name" autoComplete="name" />
             )}
-            <input className={inputClass} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email address" aria-label="Email address" required />
+            <input className={inputClass} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email address" aria-label="Email address" autoComplete="email" required />
             {(mode === 'signin' || mode === 'signup') && (
               <input
                 className={inputClass}
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password (at least 8 characters)"
+                placeholder={mode === 'signup' ? 'Password (at least 8 characters)' : 'Password'}
                 aria-label="Password"
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 required
-                minLength={8}
+                minLength={mode === 'signup' ? 8 : undefined}
               />
             )}
 
-            {error && <p className="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">{error}</p>}
-            {notice && <p className="rounded-lg bg-[var(--success-soft)] px-3 py-2 text-[0.8125rem] text-[var(--success)]">{notice}</p>}
+            {error && <p role="alert" className="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">{error}</p>}
+            {notice && <p role="status" className="rounded-lg bg-[var(--success-soft)] px-3 py-2 text-[0.8125rem] text-[var(--success)]">{notice}</p>}
 
-            <button type="submit" disabled={busy} className="primary-button w-full disabled:opacity-50">
+            <button type="submit" disabled={busy || !isCloudConfigured} className="primary-button w-full disabled:opacity-50">
               {busy ? 'One moment…' : {
                 signin: 'Sign in',
                 signup: 'Create my account',
@@ -187,12 +203,13 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
 
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
                 const local = continueLocalOnly()
                 onChange(local)
                 setNotice('Local-only mode is on. Nothing leaves this device.')
               }}
-              className="quiet-button w-full"
+              className="quiet-button w-full disabled:opacity-50"
             >
               Use local-only mode
             </button>
@@ -223,7 +240,14 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => run(() => refreshSession(), (next) => { onChange(next); setNotice('Session refreshed.') })}
+                  onClick={() => run(() => refreshSession(), (next) => {
+                    if (!next) {
+                      setError('Session expired. Please sign in again.')
+                      return
+                    }
+                    onChange(next)
+                    setNotice('Session refreshed.')
+                  })}
                   className="quiet-button w-full"
                 >
                   Refresh session
@@ -237,6 +261,7 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="At least 8 characters"
+                    autoComplete="new-password"
                     minLength={8}
                   />
                   <button
@@ -280,8 +305,8 @@ export default function AccountModal({ account, onChange, onClose, onDeleted }) 
               </button>
             </div>
 
-            {error && <p className="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">{error}</p>}
-            {notice && <p className="rounded-lg bg-[var(--success-soft)] px-3 py-2 text-[0.8125rem] text-[var(--success)]">{notice}</p>}
+            {error && <p role="alert" className="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">{error}</p>}
+            {notice && <p role="status" className="rounded-lg bg-[var(--success-soft)] px-3 py-2 text-[0.8125rem] text-[var(--success)]">{notice}</p>}
           </div>
         )}
       </div>

@@ -80,9 +80,13 @@ export default function TopNav({
               onChange={onToneChange}
               size="sm"
               className="mr-2"
+              ariaLabel="Briefing tone"
             />
 
-            <AudioControls state={audioState} onPlay={onPlay} onPause={onPause} onResume={onResume} onStop={onStop} />
+            {/* Below lg the fixed bottom bar owns Listen; never render both. */}
+            <span className="hidden lg:contents">
+              <AudioControls state={audioState} onPlay={onPlay} onPause={onPause} onResume={onResume} onStop={onStop} />
+            </span>
 
             <button type="button" onClick={onRefresh} disabled={refreshing} className={QUIET}>
               {refreshing && <Loader2 size={15} className="animate-spin" aria-hidden="true" />}

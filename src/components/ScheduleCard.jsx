@@ -80,15 +80,22 @@ export default function ScheduleCard({
 }) {
   const [showQuickAdd, setShowQuickAdd] = useState(false)
   const schedule = useMemo(() => prepareSchedule(events, now), [events, now])
-  const hasEvents = events.length > 0
+  // Count what the list actually shows: prepareSchedule drops timed events
+  // whose start cannot be parsed, and the header must not promise them.
+  const listedCount = schedule.timed.length + schedule.allDay.length
+  const hasEvents = listedCount > 0
+  const addAndClose = (event) => {
+    onAddQuickEvent?.(event)
+    setShowQuickAdd(false)
+  }
 
   return (
-    <Card id={id}>
+    <Card id={id} tabIndex={-1}>
       <CardHeader
         title="Your day"
         action={
           <div className="flex items-baseline gap-4">
-            <span className="metadata tnum">{events.length} {events.length === 1 ? 'event' : 'events'}</span>
+            <span className="metadata tnum">{listedCount} {listedCount === 1 ? 'event' : 'events'}</span>
             {onConnect && (
               <button type="button" onClick={onConnect} className="inline-flex min-h-12 text-[0.875rem] font-semibold text-[var(--accent)] hover:underline">
                 Add calendar
@@ -102,7 +109,7 @@ export default function ScheduleCard({
         {dayNotes && <p className="mb-5 text-[0.875rem] leading-relaxed text-[var(--muted)]">{dayNotes}</p>}
 
         <p aria-live="polite" className="sr-only">
-          {loading ? 'Checking your calendars' : `${events.length} events today`}
+          {loading ? 'Checking your calendars' : `${listedCount} events today`}
         </p>
 
         {loading && !hasEvents && (
@@ -128,16 +135,18 @@ export default function ScheduleCard({
               {!connected && onConnect && (
                 <button type="button" onClick={onConnect} className="primary-button">Connect a calendar</button>
               )}
-              <button
-                type="button"
-                onClick={() => setShowQuickAdd((value) => !value)}
-                aria-expanded={showQuickAdd}
-                className="quiet-button"
-              >
-                {showQuickAdd ? 'Cancel' : 'Add a quick event'}
-              </button>
+              {onAddQuickEvent && (
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAdd((value) => !value)}
+                  aria-expanded={showQuickAdd}
+                  className="quiet-button"
+                >
+                  {showQuickAdd ? 'Cancel' : 'Add a quick event'}
+                </button>
+              )}
             </div>
-            {showQuickAdd && onAddQuickEvent && <QuickAdd onAdd={onAddQuickEvent} />}
+            {showQuickAdd && onAddQuickEvent && <QuickAdd onAdd={addAndClose} />}
           </div>
         )}
 
@@ -198,7 +207,7 @@ export default function ScheduleCard({
                 {showQuickAdd ? 'Cancel' : 'Add a quick event'}
               </button>
             )}
-            {showQuickAdd && onAddQuickEvent && <QuickAdd onAdd={onAddQuickEvent} />}
+            {showQuickAdd && onAddQuickEvent && <QuickAdd onAdd={addAndClose} />}
           </>
         )}
 

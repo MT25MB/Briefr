@@ -19,12 +19,17 @@ export function validateFeedUrl(raw) {
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw Object.assign(new Error('Only http/https URLs are allowed'), { status: 400 })
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const host = parsed.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
   const blocked =
     host === 'localhost' ||
     host === '0.0.0.0' ||
     host === '::1' ||
     host.endsWith('.localhost') ||
+    host === 'local' ||
+    host.endsWith('.local') ||
     /^127\./.test(host) ||
     /^10\./.test(host) ||
     /^192\.168\./.test(host) ||
@@ -35,9 +40,44 @@ export function validateFeedUrl(raw) {
     /^[0-9]+$/.test(host) ||
     /^0[xX][0-9a-fA-F]+$/.test(host) ||
     // Any IPv6 literal is rejected (Workers cannot resolve/verify it here).
-    host.includes(':')
+    host.includes(':') ||
+    // Wildcard-DNS services that resolve embedded addresses to loopback or
+    // private ranges (lvh.me, nip.io, sslip.io, xip.io).
+    host === 'lvh.me' ||
+    host.endsWith('.lvh.me') ||
+    host.endsWith('.nip.io') ||
+    host.endsWith('.sslip.io') ||
+    host.endsWith('.xip.io') ||
+    (() => {
+      const embedded = host.match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/)
+      return embedded ? isPrivateAddress(embedded[1]) : false
+    })()
   if (blocked) throw Object.assign(new Error('Private addresses are not allowed'), { status: 400 })
   return parsed
+}
+
+// Pure address classification shared with the Node adapters, which resolve
+// hostnames with DNS before fetching. Workers cannot do that check here.
+export function isPrivateAddress(address) {
+  const value = String(address ?? '').toLowerCase()
+  if (value.includes(':')) {
+    if (value === '::1' || value === '::') return true
+    const mapped = value.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+    if (mapped) return isPrivateAddress(mapped[1])
+    return /^(fc|fd|fe[89ab])/.test(value)
+  }
+  const parts = value.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true
+  const [a, b] = parts
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 192 && b === 168) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  )
 }
 
 // fetch() follows redirects by default; re-validate every hop so a public URL
@@ -76,7 +116,10 @@ async function readCappedText(response, maxBytes) {
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > maxBytes) return null
+      if (total > maxBytes) {
+        await reader.cancel?.().catch(() => {})
+        return null
+      }
       text += decoder.decode(value, { stream: true })
     }
     text += decoder.decode()
@@ -86,10 +129,16 @@ async function readCappedText(response, maxBytes) {
   return text.length <= maxBytes ? text : null
 }
 
+function safeCodePoint(code) {
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+    ? String.fromCodePoint(code)
+    : '\uFFFD'
+}
+
 function decodeEntities(value) {
   return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => safeCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => safeCodePoint(Number(dec)))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')

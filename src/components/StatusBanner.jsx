@@ -16,7 +16,7 @@ export default function StatusBanner({ state = 'quiet', title, detail, onManage,
       <p className="text-[0.875rem] font-semibold text-[var(--ink)]">{title}</p>
       {detail && <p className="metadata w-full sm:flex-1">{detail}</p>}
       {onRetry && (
-        <button type="button" onClick={onRetry} className="quiet-button min-h-10">
+        <button type="button" onClick={onRetry} className="quiet-button min-h-12">
           Try again
         </button>
       )}
@@ -24,7 +24,7 @@ export default function StatusBanner({ state = 'quiet', title, detail, onManage,
         <button
           type="button"
           onClick={onManage}
-          className="inline-flex min-h-10 items-center text-[0.875rem] font-semibold text-[var(--accent)] hover:underline"
+          className="inline-flex min-h-12 items-center text-[0.875rem] font-semibold text-[var(--accent)] hover:underline"
         >
           Key settings
         </button>

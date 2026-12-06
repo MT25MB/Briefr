@@ -8,6 +8,7 @@ export default function LocationSearch({ id = 'location', value, onChange }) {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [activeIndex, setActiveIndex] = useState(-1)
 
   useEffect(() => setQuery(value), [value])
 
@@ -26,6 +27,7 @@ export default function LocationSearch({ id = 'location', value, onChange }) {
         const places = await geocodeLocation(text)
         if (cancelled) return
         setResults(places.slice(0, 5))
+        setActiveIndex(-1)
         setOpen(true)
       } catch {
         if (cancelled) return
@@ -45,14 +47,25 @@ export default function LocationSearch({ id = 'location', value, onChange }) {
     onChange(place.label)
     setQuery(place.label)
     setResults([])
+    setActiveIndex(-1)
     setOpen(false)
+  }
+
+  // Free text is a real commit too: the copy promises "just type your own
+  // city", so blur/Enter without a suggestion must still reach the parent.
+  const commitFreeText = () => {
+    const text = query.trim()
+    if (text && text !== value) onChange(text)
   }
 
   return (
     <div
       className="relative"
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) window.setTimeout(() => setOpen(false), 120)
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          commitFreeText()
+          window.setTimeout(() => setOpen(false), 120)
+        }
       }}
     >
       <div className="relative">
@@ -64,15 +77,27 @@ export default function LocationSearch({ id = 'location', value, onChange }) {
           onFocus={() => results.length && setOpen(true)}
           onKeyDown={(event) => {
             if (event.key === 'Escape') setOpen(false)
-            if (event.key === 'Enter' && results.length) {
+            else if (event.key === 'ArrowDown' && results.length) {
               event.preventDefault()
-              select(results[0])
+              setOpen(true)
+              setActiveIndex((current) => Math.min(current + 1, results.length - 1))
+            } else if (event.key === 'ArrowUp' && results.length) {
+              event.preventDefault()
+              setActiveIndex((current) => Math.max(current - 1, -1))
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              if (open && activeIndex >= 0 && results[activeIndex]) select(results[activeIndex])
+              else if (open && results.length) select(results[0])
+              else commitFreeText()
             }
           }}
           role="combobox"
           aria-label="Location search"
           aria-expanded={open}
           aria-autocomplete="list"
+          aria-controls={`${id}-listbox`}
+          aria-activedescendant={activeIndex >= 0 ? `${id}-option-${activeIndex}` : undefined}
+          aria-describedby={`${id}-hint${error ? ` ${id}-error` : ''}`}
           placeholder="Start typing a city or ZIP"
           className="w-full rounded-lg border border-[var(--line)] py-2 pl-9 pr-9 text-[0.875rem] focus:border-[var(--accent-line)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
         />
@@ -81,16 +106,19 @@ export default function LocationSearch({ id = 'location', value, onChange }) {
 
       {open && (
         <div
+          id={`${id}-listbox`}
           role="listbox"
           className="absolute z-10 mt-1 w-full overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface)] "
         >
           {results.length ? (
-            results.map((place) => (
+            results.map((place, index) => (
               <button
                 key={`${place.name}-${place.region}-${place.lat}`}
+                id={`${id}-option-${index}`}
                 type="button"
                 role="option"
-                aria-selected={value === place.label}
+                aria-selected={index === activeIndex}
+                onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => select(place)}
                 className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[0.8125rem] hover:bg-[var(--accent-soft)]"
               >
@@ -102,14 +130,14 @@ export default function LocationSearch({ id = 'location', value, onChange }) {
               </button>
             ))
           ) : (
-            <p className="px-3 py-3 text-[0.8125rem] text-[var(--faint)]">
+            <p id={error ? `${id}-error` : undefined} role={error ? 'alert' : undefined} className="px-3 py-3 text-[0.8125rem] text-[var(--faint)]">
               {error || (loading ? 'Looking up places…' : 'No matches yet. Keep typing or use your own text.')}
             </p>
           )}
         </div>
       )}
 
-      <p className="mt-1.5 text-[0.75rem] text-[var(--faint)]">
+      <p id={`${id}-hint`} className="mt-1.5 text-[0.75rem] text-[var(--faint)]">
         Pick a suggestion for the best forecast, or just type your own city or ZIP.
       </p>
     </div>

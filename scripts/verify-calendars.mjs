@@ -12,9 +12,11 @@ assert.match(edge, /export const onRequestGet/)
 assert.match(edge, /Cache-Control': 'no-store'/)
 assert.doesNotMatch(edge, /public, max-age|s-maxage/)
 assert.doesNotMatch(edge, /console\.(log|info|warn|error)/)
-assert.match(service, /validateIcsUrl/)
-assert.match(service, /fetchIcsDirect/)
-assert.match(service, /validateIcsUrl\(url\)/)
+// The browser never fetches ICS links directly: only the validating edge
+// function may. A service failure surfaces as an error, never a fallback.
+assert.doesNotMatch(service, /fetchIcsDirect/)
+assert.match(service, /\/api\/ics\?/)
+assert.doesNotMatch(service, /fetch\(target\.href/)
 
 // SSRF protection covers https-only plus loopback/private/link-local.
 assert.throws(() => validateIcsUrl('http://example.com/cal.ics'), /https/)

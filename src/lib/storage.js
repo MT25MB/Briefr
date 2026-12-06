@@ -13,8 +13,12 @@ const LEGACY_KEY = 'briefr.settings.v1'
 
 const USER_DATA_KEYS = [KEYS_KEY, PREFS_KEY, CALENDARS_KEY, CACHE_KEY, QUICK_EVENTS_KEY, TRIAGE_KEY, DAY_KEY, MIGRATED_KEY]
 
+const ACCOUNT_ID_PATTERN = /^[A-Za-z0-9_-]+$/
+
 export function scopeKey(key, accountId = getActiveAccountId()) {
-  return accountId ? `briefr_${accountId}_${key}` : key
+  // Only plain account identifiers may scope a key. Anything with path
+  // separators or dots falls back to the unscoped key instead of escaping.
+  return accountId && ACCOUNT_ID_PATTERN.test(String(accountId)) ? `briefr_${accountId}_${key}` : key
 }
 
 export function wipeScope(accountId) {
@@ -157,10 +161,11 @@ function resetDailyFlagsIfNeeded() {
   const today = todayKey()
   try {
     if (localStorage.getItem(scopeKey(DAY_KEY)) === today) return
-    const keys = readJson(KEYS_KEY, [])
+    const raw = readJson(KEYS_KEY, [])
+    const keys = Array.isArray(raw) ? raw : []
     writeJson(
       KEYS_KEY,
-      keys.map((key) => ({ ...key, dailyExhausted: false })),
+      keys.map((key) => ({ ...(key ?? {}), dailyExhausted: false })),
     )
     localStorage.setItem(scopeKey(DAY_KEY), today)
   } catch {
@@ -202,12 +207,34 @@ export function normalizeCoverageMode(value) {
 
 export function loadPrefs() {
   migrateLegacy()
-  const stored = readJson(PREFS_KEY, {})
+  const raw = readJson(PREFS_KEY, {})
+  const stored = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   const politicalLens = normalizePoliticalLens(stored.politicalLens)
   const coverageMode = normalizeCoverageMode(stored.coverageMode ?? stored.perspectiveMode)
   const savedPoliticalLens = normalizePoliticalLens(stored.savedPoliticalLens)
   const next = { ...DEFAULT_PREFS, ...stored, politicalLens, coverageMode, savedPoliticalLens }
   delete next.perspectiveMode
+  // Malformed persisted shapes (hand-edited or partially migrated storage)
+  // must normalize to safe defaults instead of crashing render loops.
+  next.topics = Array.isArray(next.topics)
+    ? next.topics.filter((topic) => typeof topic === 'string')
+    : [...DEFAULT_PREFS.topics]
+  next.feeds = Array.isArray(next.feeds)
+    ? next.feeds.filter((feed) => typeof feed === 'string')
+    : [...DEFAULT_PREFS.feeds]
+  next.location = typeof next.location === 'string' && next.location.trim()
+    ? next.location
+    : DEFAULT_PREFS.location
+  next.tone = TONES.includes(next.tone) ? next.tone : DEFAULT_PREFS.tone
+  next.sensitivity = typeof next.sensitivity === 'string' && next.sensitivity
+    ? next.sensitivity
+    : DEFAULT_PREFS.sensitivity
+  next.commute = typeof next.commute === 'string' && next.commute
+    ? next.commute
+    : DEFAULT_PREFS.commute
+  next.rateLimitSim = Boolean(next.rateLimitSim)
+  next.soundAlerts = next.soundAlerts !== false
+  next.onboardingDone = Boolean(next.onboardingDone)
   return next
 }
 
@@ -218,7 +245,9 @@ export function savePrefs(prefs) {
 export function loadKeys() {
   migrateLegacy()
   resetDailyFlagsIfNeeded()
-  return readJson(KEYS_KEY, [])
+  const stored = readJson(KEYS_KEY, [])
+  if (!Array.isArray(stored)) return []
+  return stored.filter((key) => key && typeof key === 'object')
 }
 
 export function saveKeys(keys) {
@@ -227,7 +256,18 @@ export function saveKeys(keys) {
 
 export function loadCalendars() {
   migrateLegacy()
-  return { ...DEFAULT_CALENDARS, ...readJson(CALENDARS_KEY, {}) }
+  const raw = readJson(CALENDARS_KEY, {})
+  const stored = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const asObject = (value, fallback) =>
+    value && typeof value === 'object' && !Array.isArray(value) ? { ...fallback, ...value } : { ...fallback }
+  return {
+    google: asObject(stored.google, DEFAULT_CALENDARS.google),
+    notion: asObject(stored.notion, DEFAULT_CALENDARS.notion),
+    caldav: asObject(stored.caldav, DEFAULT_CALENDARS.caldav),
+    ics: Array.isArray(stored.ics)
+      ? stored.ics.filter((feed) => feed && typeof feed === 'object')
+      : [],
+  }
 }
 
 export function saveCalendars(calendars) {
@@ -242,15 +282,20 @@ function localDateKey(value) {
   return `${date.getFullYear()}-${month}-${day}`
 }
 
+function readArray(key) {
+  const stored = readJson(key, [])
+  return Array.isArray(stored) ? stored : []
+}
+
 // Quick one-off events are plain preferences, never secrets.
 export function loadQuickEvents(date = todayKey()) {
-  return readJson(QUICK_EVENTS_KEY, []).filter(
-    (event) => localDateKey(event.startTime) === date || event.dateKey === date,
+  return readArray(QUICK_EVENTS_KEY).filter(
+    (event) => event && (localDateKey(event.startTime) === date || event.dateKey === date),
   )
 }
 
 export function saveQuickEvent(event, date = todayKey()) {
-  const events = readJson(QUICK_EVENTS_KEY, []).filter((item) => item.id !== event.id)
+  const events = readArray(QUICK_EVENTS_KEY).filter((item) => item?.id !== event.id)
   events.push({ ...event, dateKey: date, source: event.source || 'Quick add' })
   writeJson(QUICK_EVENTS_KEY, events)
   return events
@@ -259,7 +304,7 @@ export function saveQuickEvent(event, date = todayKey()) {
 export function removeQuickEvent(id) {
   writeJson(
     QUICK_EVENTS_KEY,
-    readJson(QUICK_EVENTS_KEY, []).filter((event) => event.id !== id),
+    readArray(QUICK_EVENTS_KEY).filter((event) => event?.id !== id),
   )
 }
 

@@ -77,6 +77,7 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
   const [tab, setTab] = useState('needsAction')
   const [showNoise, setShowNoise] = useState(false)
   const [copied, setCopied] = useState('')
+  const [copyError, setCopyError] = useState('')
 
   const groups = triage?.needsAction ?? []
   const noiseItems = triage?.noiseItems ?? []
@@ -100,10 +101,12 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
   const copyStep = async (item) => {
     try {
       await navigator.clipboard.writeText(item.suggestedAction)
+      setCopyError('')
       setCopied(item.id)
       window.setTimeout(() => setCopied(''), 1800)
     } catch {
       setCopied('')
+      setCopyError('Copy failed. Your browser blocked clipboard access, so nothing was copied.')
     }
   }
 
@@ -112,17 +115,19 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
     const line = `- [ ] ${step}${item.urgency ? ` (${item.urgency})` : ''}`
     try {
       await navigator.clipboard.writeText(line)
+      setCopyError('')
       setCopied(`${item.id}:check`)
       window.setTimeout(() => setCopied(''), 1800)
     } catch {
       setCopied('')
+      setCopyError('Copy failed. Your browser blocked clipboard access, so nothing was copied.')
     }
   }
 
   const visible = tab === 'noiseItems' ? noiseItems : triage?.[tab] ?? []
 
   return (
-    <Card id={id}>
+    <Card id={id} tabIndex={-1}>
       <CardHeader
         title="Your inbox"
         action={<span className="metadata tnum">{openCount} need a reply</span>}
@@ -151,14 +156,12 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
               {loading ? 'Sorting…' : 'Sort this message'}
             </button>
             {hasResult && (
-              <button type="button" onClick={submit} disabled={!input.trim() || loading} className="quiet-button">
-                Re-run
-              </button>
-            )}
-            {hasResult && (
               <button type="button" onClick={reset} className="quiet-button">Clear Triage</button>
             )}
           </div>
+          {copyError && (
+            <p role="alert" className="metadata mt-2 text-[var(--danger)]">{copyError}</p>
+          )}
           {hasResult && (
             <p className="metadata mt-2">
               Sorted {triage.source === 'ai' ? 'with AI' : 'on your device'} · today only
@@ -178,10 +181,16 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
                 id={`triage-tab-${key}`}
                 aria-controls="triage-panel"
                 onClick={() => setTab(key)}
+                tabIndex={active ? 0 : -1}
                 onKeyDown={(event) => {
-                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
                   const index = TABS.findIndex((entry) => entry.key === tab)
-                  const next = (index + (event.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length
+                  let next = null
+                  if (event.key === 'ArrowRight') next = (index + 1) % TABS.length
+                  else if (event.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length
+                  else if (event.key === 'Home') next = 0
+                  else if (event.key === 'End') next = TABS.length - 1
+                  else return
+                  event.preventDefault()
                   setTab(TABS[next].key)
                   event.currentTarget.parentElement?.querySelectorAll('[role="tab"]')?.[next]?.focus()
                 }}
@@ -230,7 +239,7 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
                   <ActionItem
                     key={item.id}
                     item={item}
-                    copied={copied === item.id}
+                    copied={copied}
                     onComplete={onComplete}
                     onCopy={copyStep}
                     onCopyChecklist={copyChecklist}
