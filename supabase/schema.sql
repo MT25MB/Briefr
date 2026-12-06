@@ -50,6 +50,8 @@ create table if not exists public.triage_items (
   suggested_action text not null default '',
   urgency text not null default '',
   schedule_note text not null default '',
+  subject_title text not null default '',
+  item_category text not null default '',
   completed boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()

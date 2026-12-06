@@ -3,8 +3,8 @@
 import { clearSession, getSession as getStoredSession, setSession } from './session.js'
 import { copyAnonymousDataToScope } from './storage.js'
 
-const URL = import.meta.env.VITE_SUPABASE_URL
-const ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY
+const URL = import.meta.env?.VITE_SUPABASE_URL
+const ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY
 
 export const isCloudConfigured = Boolean(URL && ANON_KEY)
 const AUTH_EVENT = 'briefr:auth'

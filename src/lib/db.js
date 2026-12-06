@@ -199,6 +199,69 @@ function categoryKey(value) {
   return 'noiseItems'
 }
 
+export function buildCloudTriageRows(userId, triage) {
+  if (!userId || !triage?.dateKey) return []
+  return ['needsAction', 'fyi', 'noiseItems'].flatMap((key) => {
+    const items = key === 'noiseItems' ? (triage.noiseItems ?? triage.noise ?? []) : (triage[key] ?? [])
+    return items.map((item) => ({
+      user_id: userId,
+      day: triage.dateKey,
+      category: triageCategory(key),
+      sender: string(item.sender),
+      summary: string(item.summary),
+      suggested_action: string(item.suggestedAction),
+      urgency: string(item.urgency),
+      schedule_note: string(item.scheduleNote),
+      subject_title: string(item.subjectOrTitle ?? item.subject),
+      item_category: string(item.category),
+      completed: key === 'needsAction' ? Boolean(item.done) : false,
+    }))
+  })
+}
+
+// Deployments that have not run migration 002 yet keep syncing the classic
+// columns; subject and item category simply stay on the device until then.
+export function stripCloudTriageRows(rows = []) {
+  return rows.map(({ subject_title, item_category, ...rest }) => rest)
+}
+
+export function cloudTriageFromRows(rows = [], date) {
+  const result = {
+    dateKey: date,
+    source: 'cloud',
+    needsAction: [],
+    fyi: [],
+    noiseCount: 0,
+    noiseItems: [],
+    noise: [],
+  }
+  rows.forEach((row) => {
+    const item = {
+      id: row.id,
+      sender: row.sender ?? '',
+      summary: row.summary ?? '',
+    }
+    const key = categoryKey(row.category)
+    if (key === 'needsAction') {
+      result.needsAction.push({
+        ...item,
+        subjectOrTitle: row.subject_title ?? '',
+        suggestedAction: row.suggested_action ?? '',
+        urgency: row.urgency ?? '',
+        scheduleNote: row.schedule_note ?? '',
+        done: Boolean(row.completed),
+      })
+    } else if (key === 'noiseItems') {
+      result.noiseItems.push({ ...item, category: row.item_category ?? '' })
+    } else {
+      result[key].push(item)
+    }
+  })
+  result.noiseCount = result.noiseItems.length
+  result.noise = result.noiseItems
+  return result
+}
+
 export async function loadCloudTriage(userId, date) {
   const supabase = await getSupabase()
   if (!supabase || !userId) return null
@@ -210,36 +273,7 @@ export async function loadCloudTriage(userId, date) {
     .order('created_at', { ascending: true })
   if (error) throw new Error(error.message)
   if (!data?.length) return null
-
-  const result = {
-    dateKey: date,
-    source: 'cloud',
-    needsAction: [],
-    fyi: [],
-    noiseCount: 0,
-    noiseItems: [],
-  }
-  data.forEach((row) => {
-    const item = {
-      id: row.id,
-      sender: row.sender ?? '',
-      summary: row.summary ?? '',
-    }
-    const key = categoryKey(row.category)
-    if (key === 'needsAction') {
-      result.needsAction.push({
-        ...item,
-        suggestedAction: row.suggested_action ?? '',
-        urgency: row.urgency ?? '',
-        scheduleNote: row.schedule_note ?? '',
-        done: Boolean(row.completed),
-      })
-    } else {
-      result[key].push(item)
-    }
-  })
-  result.noiseCount = result.noiseItems.length
-  return result
+  return cloudTriageFromRows(data, date)
 }
 
 export async function saveCloudTriage(userId, triage) {
@@ -252,21 +286,13 @@ export async function saveCloudTriage(userId, triage) {
     .eq('day', triage.dateKey)
   if (deleteError) throw new Error(deleteError.message)
 
-  const rows = ['needsAction', 'fyi', 'noiseItems'].flatMap((key) =>
-    (triage[key] ?? []).map((item) => ({
-      user_id: userId,
-      day: triage.dateKey,
-      category: triageCategory(key),
-      sender: string(item.sender),
-      summary: string(item.summary),
-      suggested_action: string(item.suggestedAction),
-      urgency: string(item.urgency),
-      schedule_note: string(item.scheduleNote),
-      completed: key === 'needsAction' ? Boolean(item.done) : false,
-    })),
-  )
+  const rows = buildCloudTriageRows(userId, triage)
   if (rows.length) {
-    const { error: insertError } = await supabase.from(TRIAGE_TABLE).insert(rows)
+    let { error: insertError } = await supabase.from(TRIAGE_TABLE).insert(rows)
+    if (insertError && /subject_title|item_category|column/i.test(insertError.message)) {
+      // Migration 002 not applied yet: retry with the classic columns only.
+      ;({ error: insertError } = await supabase.from(TRIAGE_TABLE).insert(stripCloudTriageRows(rows)))
+    }
     if (insertError) throw new Error(insertError.message)
   }
 }

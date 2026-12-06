@@ -2,7 +2,7 @@
 // Pasted text itself is never written to localStorage, only derived items.
 import { readJson, todayKey, writeJson } from './storage.js'
 import { runWithRotation } from './llmRotator.js'
-import { buildTriagePrompt, triageLocally } from './prompts.js'
+import { buildTriagePrompt, noiseCategoryFrom, triageLocally } from './prompts.js'
 
 const TRIAGE_KEY = 'briefr_triage'
 const MAX_ITEMS = 12
@@ -15,6 +15,7 @@ export function emptyTriage(date = todayKey()) {
     fyi: [],
     noiseCount: 0,
     noiseItems: [],
+    noise: [],
   }
 }
 
@@ -29,6 +30,7 @@ export function loadTriage(date = todayKey()) {
     fyi: stored.fyi ?? [],
     noiseCount: typeof stored.noiseCount === 'number' ? stored.noiseCount : noiseItems.length,
     noiseItems,
+    noise: noiseItems,
   }
 }
 
@@ -41,6 +43,7 @@ export function saveTriage(triage) {
     fyi: triage.fyi ?? [],
     noiseCount: typeof triage.noiseCount === 'number' ? triage.noiseCount : noiseItems.length,
     noiseItems,
+    noise: noiseItems,
   }
   writeJson(TRIAGE_KEY, saved)
   return saved
@@ -104,10 +107,23 @@ function normalizeList(list = [], group) {
     if (group === 'needsAction') {
       return {
         ...base,
+        subjectOrTitle: text(
+          entry.subjectOrTitle ?? entry.subject ?? entry.title ?? summary,
+          120,
+        ),
         suggestedAction: text(entry.suggestedAction ?? entry.nextStep ?? 'Reply or handle this today.'),
         urgency: text(entry.urgency ?? entry.due ?? entry.deadline ?? '', 80),
         scheduleNote: text(entry.scheduleNote ?? '', 160),
-        done: false,
+        done: Boolean(entry.done),
+      }
+    }
+    if (group === 'noise') {
+      return {
+        ...base,
+        category: text(
+          entry.category ?? noiseCategoryFrom(`${sender} ${summary}`),
+          40,
+        ) || 'Low-value thread',
       }
     }
     return base
@@ -124,6 +140,7 @@ export function normalizeTriageResult(data = {}, { source = 'rules', date = toda
     fyi: normalizeList(data.fyi, 'fyi'),
     noiseCount: typeof data.noiseCount === 'number' ? data.noiseCount : noiseItems.length,
     noiseItems,
+    noise: noiseItems,
   }
 }
 

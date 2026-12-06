@@ -53,7 +53,7 @@ For cross-device syncing, set up a free Supabase project:
 
 1. Create a project on Supabase's free tier.
 2. Under **Authentication → Providers**, enable Email. Choose email and password, magic link, or both. Add your site URL and redirect URL: `http://localhost:5173` for local work and your Cloudflare Pages domain in production.
-3. Open the Supabase SQL editor and run `supabase/migrations/001_init.sql`. `supabase/schema.sql` mirrors the same result if you prefer a single reference file.
+3. Open the Supabase SQL editor and run `supabase/migrations/001_init.sql`, then `supabase/migrations/002_triage_fields.sql` on existing projects. `supabase/schema.sql` mirrors the full result, including the triage subject and category columns, if you prefer a single reference file.
 4. Confirm Row-Level Security is enabled on `user_profiles`, `user_preferences`, `calendar_sources`, and `triage_items`. Each table has owner-only `USING (auth.uid() = user_id)` and `WITH CHECK (auth.uid() = user_id)` policies, and grants are limited to the `authenticated` role. The migration also creates the `delete_own_account()` RPC, which deletes only rows owned by the calling user.
 5. Copy `.env.example` to `.env.local` and fill in your project URL and **publishable anon key**.
 6. Add the same two values as Cloudflare Pages build environment variables so production uses the same project.

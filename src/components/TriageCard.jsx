@@ -13,10 +13,13 @@ function ActionItem({ item, copied, onComplete, onCopy, onCopyChecklist }) {
     <li className={`border-b border-[var(--line)] py-4 last:border-0 ${item.done ? 'opacity-60' : ''}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <span className={`text-[0.9375rem] font-semibold text-[var(--ink)] ${item.done ? 'line-through' : ''}`}>
-          {item.sender}
+          {item.subjectOrTitle || item.sender}
         </span>
         {item.urgency && <span className="metadata text-[var(--warning)]">{item.urgency}</span>}
       </div>
+      {item.subjectOrTitle && item.sender && (
+        <p className="metadata mt-0.5">From {item.sender}</p>
+      )}
       <p className="mt-1 text-[0.875rem] leading-relaxed text-[var(--muted)]">{item.summary}</p>
       {item.suggestedAction && (
         <p className="mt-2 text-[0.875rem] font-semibold text-[var(--ink)]">{item.suggestedAction}</p>
@@ -57,10 +60,13 @@ function ActionItem({ item, copied, onComplete, onCopy, onCopyChecklist }) {
   )
 }
 
-function SimpleItem({ item }) {
+function SimpleItem({ item, showCategory = false }) {
   return (
     <li className="border-b border-[var(--line)] py-3 last:border-0">
       <span className="text-[0.875rem] font-semibold text-[var(--ink)]">{item.sender}</span>
+      {showCategory && item.category && (
+        <span className="metadata ml-2">{item.category}</span>
+      )}
       <p className="metadata mt-0.5">{item.summary}</p>
     </li>
   )
@@ -126,7 +132,7 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
         <section aria-label="Quick paste">
           <h3 className="reading-title">Quick paste</h3>
           <p className="metadata mt-1">
-            Paste one message or several emails, texts, or chat snippets. Each is sorted on its own and nothing is saved to a server.
+            Paste one message or several emails, texts, or chat snippets. Each is sorted on its own for today's briefing. Your pasted text is processed only to sort it and is not saved or logged in plaintext. Only the sorted results and check-offs are kept, on this device or in your account if you sign in.
           </p>
           <label htmlFor="triage-input" className="sr-only">Message to sort</label>
           <textarea
@@ -205,12 +211,12 @@ export default function TriageCard({ id, triage, loading = false, onTriage, onCo
               className="flex min-h-12 w-full items-center gap-2 text-left text-[0.875rem] font-semibold text-[var(--muted)] hover:text-[var(--ink)]"
             >
               <ChevronDown size={14} className={`shrink-0 transition-transform ${showNoise ? 'rotate-180' : ''}`} aria-hidden="true" />
-              {showNoise ? 'Hide low-value threads' : `Show ${visible.length} low-value threads`}
+              {showNoise ? 'Hide newsletters and promos' : `Show ${visible.length} newsletters and promos`}
             </button>
             {showNoise && (
               <ul className="mt-2">
                 {visible.length ? (
-                  visible.map((item) => <SimpleItem key={item.id} item={item} />)
+                  visible.map((item) => <SimpleItem key={item.id} item={item} showCategory />)
                 ) : (
                   <li className="metadata py-4">Nothing here.</li>
                 )}
