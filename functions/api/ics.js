@@ -36,4 +36,3 @@ export const onRequestGet = async ({ request }) => {
   }
 }
 
-export const onRequest = onRequestGet

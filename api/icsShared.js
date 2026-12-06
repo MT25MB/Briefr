@@ -14,19 +14,25 @@ export function validateIcsUrl(raw) {
   if (parsed.protocol !== 'https:') {
     throw Object.assign(new Error('Only https calendar links are allowed'), { status: 400 })
   }
-  const host = parsed.hostname.toLowerCase()
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   const blocked =
     host === 'localhost' ||
     host === '0.0.0.0' ||
-    host === '::1' ||
-    host.startsWith('[') ||
     host.endsWith('.localhost') ||
+    host === 'local' ||
+    host.endsWith('.local') ||
     /^127\./.test(host) ||
     /^10\./.test(host) ||
     /^192\.168\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    // Literal numeric aliases: 2130706433 = 127.0.0.1, 0x7f000001, 0177.0.0.1.
+    /^[0-9]+$/.test(host) ||
+    /^0[xX][0-9a-fA-F]+$/.test(host) ||
+    // Any IPv6 literal (loopback, ULA fc00::/7, link-local fe80::/10, or a
+    // public literal Workers cannot verify here) is rejected.
+    host.includes(':')
   if (blocked) throw Object.assign(new Error('Private addresses are not allowed'), { status: 400 })
   return parsed
 }
@@ -188,7 +194,10 @@ function addCalendarDays(date, days, timeZone, allDay) {
 }
 
 function zonedWallTimeToDate(text, timeZone) {
-  const match = String(text).match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?/)
+  // Accept both RFC 5545 basic format (20261127T090000) and extended
+  // separator format (2026-11-27T09:00:00). JavaScript's Date parser rejects
+  // the basic UTC form, so components are read explicitly.
+  const match = String(text).match(/^(\d{4})-?(\d{2})-?(\d{2})T(\d{2}):?(\d{2})(?::?(\d{2}))?(?:\.\d+)?/)
   if (!match) return new Date(text)
   const [, year, month, day, hour, minute, second = '00'] = match
   const wall = Date.UTC(+year, +month - 1, +day, +hour, +minute, +second)
@@ -209,11 +218,35 @@ function parseIcsDate(value, params = {}, timeZone = 'UTC') {
       allDay: true,
     }
   }
-  if (text.endsWith('Z')) return { date: new Date(text), allDay: false }
+  if (text.endsWith('Z')) {
+    return { date: zonedWallTimeToDate(text.replace(/Z$/, ''), 'UTC'), allDay: false }
+  }
   return {
     date: zonedWallTimeToDate(text, params.TZID || timeZone),
     allDay: false,
   }
+}
+
+function parseDurationMs(value) {
+  const match = String(value ?? '').trim().toUpperCase().match(/^([+-])?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/)
+  if (!match) return null
+  const [, sign, weeks, days, hours, minutes, seconds] = match
+  const total =
+    (Number(weeks ?? 0) * 7 * DAY_MS) +
+    (Number(days ?? 0) * DAY_MS) +
+    (Number(hours ?? 0) * 3_600_000) +
+    (Number(minutes ?? 0) * 60_000) +
+    (Number(seconds ?? 0) * 1000)
+  return sign === '-' ? -total : total
+}
+
+function unescapeIcsText(value) {
+  return String(value ?? '')
+    .replace(/\\\\/g, '\u0000')
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\u0000/g, '\\')
 }
 
 function rruleMatches(rule, original, candidate, timeZone) {
@@ -244,7 +277,11 @@ function rruleMatches(rule, original, candidate, timeZone) {
 function occurrencesFor(event, bounds, timeZone) {
   const original = parseIcsDate(event.start, event.params, timeZone)
   if (Number.isNaN(original.date.getTime())) return []
-  const originalEnd = event.end ? parseIcsDate(event.end, event.params, timeZone).date : new Date(original.date.getTime() + 3_600_000)
+  const declaredDuration = event.duration ? parseDurationMs(event.duration) : null
+  const fallbackDuration = original.allDay ? DAY_MS : 3_600_000
+  const originalEnd = event.end
+    ? parseIcsDate(event.end, event.params, timeZone).date
+    : new Date(original.date.getTime() + (declaredDuration ?? fallbackDuration))
   const duration = Math.max(0, originalEnd - original.date)
   if (!event.rrule) {
     return original.date <= bounds.end && originalEnd >= bounds.start
@@ -346,33 +383,63 @@ export function parseIcsFeed(text, { source = 'Calendar', date, timeZone = 'UTC'
     .slice(1)
     .map((block) => block.split(/END:VEVENT/i)[0])
 
-  return blocks.flatMap((block, index) => {
-    const fields = block.split('\n').map(parseLine).filter(Boolean)
-    const get = (name) => fields.find((field) => field.name === name)
-    const startField = get('DTSTART')
-    if (!startField) return []
-    const event = {
-      uid: get('UID')?.value ?? `${source}-${index}`,
-      title: get('SUMMARY')?.value ?? '(No title)',
-      location: get('LOCATION')?.value ?? '',
-      start: startField.value,
-      end: get('DTEND')?.value ?? '',
-      params: startField.params,
-      rrule: get('RRULE')?.value ?? '',
-      exdates: fields
-        .filter((field) => field.name === 'EXDATE')
-        .map((field) => ({ value: field.value, params: field.params })),
-    }
-    return occurrencesFor(event, bounds, timeZone).map((occurrence, occurrenceIndex) => ({
-      id: `${String(source).toLowerCase()}-${event.uid}-${occurrenceIndex}`,
+  const parsed = blocks
+    .map((block, index) => {
+      const fields = block.split('\n').map(parseLine).filter(Boolean)
+      const get = (name) => fields.find((field) => field.name === name)
+      const startField = get('DTSTART')
+      if (!startField) return null
+      const recurrenceField = get('RECURRENCE-ID')
+      return {
+        index,
+        uid: get('UID')?.value ?? `${source}-${index}`,
+        title: unescapeIcsText(get('SUMMARY')?.value ?? '(No title)'),
+        location: unescapeIcsText(get('LOCATION')?.value ?? ''),
+        start: startField.value,
+        end: get('DTEND')?.value ?? '',
+        duration: get('DURATION')?.value ?? '',
+        params: startField.params,
+        rrule: get('RRULE')?.value ?? '',
+        status: get('STATUS')?.value ?? '',
+        notes: unescapeIcsText(get('DESCRIPTION')?.value ?? ''),
+        recurrenceId: recurrenceField
+          ? { value: recurrenceField.value, params: recurrenceField.params }
+          : null,
+        exdates: fields
+          .filter((field) => field.name === 'EXDATE')
+          .map((field) => ({ value: field.value, params: field.params })),
+      }
+    })
+    .filter(Boolean)
+
+  // A RECURRENCE-ID block is a moved instance of a master series. Suppress
+  // the master occurrence it replaces and keep the moved copy.
+  const overrideExdates = new Map()
+  parsed.forEach((entry) => {
+    if (!entry.recurrenceId) return
+    const list = overrideExdates.get(entry.uid) ?? []
+    list.push(entry.recurrenceId)
+    overrideExdates.set(entry.uid, list)
+  })
+
+  return parsed.flatMap((event) => {
+    if (String(event.status).toUpperCase() === 'CANCELLED') return []
+    const effective = event.recurrenceId
+      ? event
+      : {
+          ...event,
+          exdates: [...event.exdates, ...(overrideExdates.get(event.uid) ?? [])],
+        }
+    return occurrencesFor(effective, bounds, timeZone).map((occurrence, occurrenceIndex) => ({
+      id: `${String(source).toLowerCase()}-${event.uid}-${occurrenceIndex}-${occurrence.start.toISOString()}`,
       source,
       title: event.title,
       start: occurrence.start.toISOString(),
       end: occurrence.end.toISOString(),
       allDay: occurrence.allDay,
       location: event.location,
-      notes: get('DESCRIPTION')?.value ?? '',
-      status: get('STATUS')?.value ?? '',
+      notes: event.notes,
+      status: event.status,
     }))
   })
 }

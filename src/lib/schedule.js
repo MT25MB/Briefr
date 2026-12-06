@@ -58,10 +58,17 @@ export function prepareSchedule(events = [], now = new Date()) {
     .sort((a, b) => eventStart(a) - eventStart(b))
 
   const friction = {}
-  timed.forEach((event, index) => {
-    if (index === 0) return
-    const note = gapNote(event, timed[index - 1])
-    if (note) friction[event.id] = note
+  // Compare against the event occupying the most time so far, not only the
+  // immediate predecessor. A long meeting still conflicts with a later event
+  // even when a short meeting sits inside it.
+  let latest = null
+  timed.forEach((event) => {
+    if (latest) {
+      const note = gapNote(event, latest)
+      if (note) friction[event.id] = note
+    }
+    const end = eventEnd(event)
+    if (!latest || (end && end.getTime() > (eventEnd(latest)?.getTime() ?? -Infinity))) latest = event
   })
 
   const nowMs = now.getTime()

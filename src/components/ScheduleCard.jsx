@@ -150,9 +150,16 @@ export default function ScheduleCard({
                 <p className="metadata">All day</p>
                 <ul className="mt-2 space-y-1">
                   {schedule.allDay.map((event) => (
-                    <li key={event.id} className="flex flex-wrap items-baseline justify-between gap-x-4 text-[0.875rem]">
-                      <span className="font-semibold text-[var(--ink)]">{event.title}</span>
-                      <span className="metadata">{event.source}</span>
+                    <li key={event.id} className="text-[0.875rem]">
+                      <span className="flex flex-wrap items-baseline justify-between gap-x-4">
+                        <span className="font-semibold text-[var(--ink)]">{event.title}</span>
+                        <span className="metadata">{event.source}</span>
+                      </span>
+                      {(event.location || event.notes) && (
+                        <span className="metadata mt-0.5 block">
+                          {[event.location, event.notes].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -196,9 +203,14 @@ export default function ScheduleCard({
         )}
 
         {errors.length > 0 && (
-          <div className="mt-4 flex flex-wrap items-center gap-3" aria-live="polite">
-            <p className="metadata text-[var(--warning)]">Some calendars didn't answer: {errors.join(' · ')}</p>
-            {onRetry && <button type="button" onClick={onRetry} className="quiet-button">Retry calendars</button>}
+          <div className="mt-4" aria-live="polite">
+            <p className="metadata text-[var(--warning)]">Some calendars didn't answer:</p>
+            <ul className="mt-1 space-y-0.5">
+              {errors.map((error, index) => (
+                <li key={`${error}-${index}`} className="metadata text-[var(--warning)]">{error}</li>
+              ))}
+            </ul>
+            {onRetry && <button type="button" onClick={onRetry} className="quiet-button mt-2">Retry calendars</button>}
           </div>
         )}
       </div>

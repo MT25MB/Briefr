@@ -286,6 +286,7 @@ function notionText(property) {
   if (property.title) return property.title.map((part) => part.plain_text ?? '').join('').trim()
   if (property.rich_text) return property.rich_text.map((part) => part.plain_text ?? '').join('').trim()
   if (property.number !== undefined) return String(property.number)
+  if (property.status?.name) return property.status.name
   if (property.select?.name) return property.select.name
   if (property.url) return property.url
   return ''
