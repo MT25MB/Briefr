@@ -126,7 +126,7 @@ LLM keys rotate on `429` (per-minute cooldown or daily exhaustion), `401`/`403`,
 - [ ] `dist/index.html`, `dist/favicon.svg`, `dist/_headers`, and hashed `dist/assets/` files exist. There is no `dist/functions` or `dist/api`.
 - [ ] `functions/api/rss.js` and `functions/api/ics.js` remain at the repository root.
 - [ ] Cloudflare build command is `npm run build` and output directory is `dist`.
-- [ ] Supabase migration is applied, RLS is enabled on all four tables, and only the two public `VITE_*` values are set as build vars.
+- [ ] Supabase migrations `001_init.sql`, `002_triage_fields.sql`, and `003_harden_triggers_and_legacy_urls.sql` are applied, RLS is enabled on all four tables, and only the two public `VITE_*` values are set as build vars.
 - [ ] Local-only smoke test: Weather, News, Calendar and Inbox cards load, rate-limit simulation leaves the page intact.
 - [ ] Cloud smoke test: sign up, change the news lens, connect a calendar link, reload, and confirm settings return.
 - [ ] Check the deployed `/api/rss` and `/api/ics` responses, including cache headers and clean error codes.
@@ -140,7 +140,7 @@ LLM keys rotate on `429` (per-minute cooldown or daily exhaustion), `401`/`403`,
 | `src/lib/digestRunner.js` | `runMorningDigest`: calendars + weather + RSS + synthesis with daily cache |
 | `src/lib/session.js` | Active account session |
 | `src/components/PrivacyPanel.jsx` | Connections, data controls and privacy copy |
-| `supabase/migrations/001_init.sql` | User tables, RLS policies, triggers, account deletion RPC |
+| `supabase/migrations/` | `001` tables/RLS/triggers/RPC, `002` triage subject and category, `003` trigger revokes and legacy URL scrub |
 | `src/lib/auth.js` | Shared cloud/local auth interface |
 | `src/lib/db.js` | User-scoped preferences, calendar sources, and triage sync |
 | `src/lib/calendarService.js` | Reads Google, Notion, Apple/Proton ICS and CalDAV events into one schema |
