@@ -275,17 +275,61 @@ function hash(value) {
   return Math.abs(result).toString(36)
 }
 
-// YYYY-MM-DD + hash of the inputs that change the briefing.
+// Deterministic fingerprint of the active source configuration. Secrets are
+// hashed or reduced to presence flags, so the result is safe to embed in a
+// cache key that is stored in this browser.
+export function sourceFingerprint({ keys = [], calendars = {} } = {}) {
+  const cal = calendars ?? {}
+  const keyPart = (keys ?? []).map((key) => `${key.id}:${key.provider}:${key.baseUrl ?? ''}`).join(',')
+  const tokenPart = (token) => (token ? hash(String(token)) : '')
+  const icsPart = (cal.ics ?? [])
+    .map((feed) => `${feed.id}:${feed.source}:${hash(feed.url ?? '')}:${hash(feed.proxyUrl ?? '')}`)
+    .join(',')
+  return hash(
+    [
+      keyPart,
+      `${cal.google?.clientId ?? ''}:${tokenPart(cal.google?.token)}`,
+      `${cal.notion?.databaseId ?? ''}:${cal.notion?.clientId ?? ''}:${tokenPart(cal.notion?.token)}`,
+      icsPart,
+      `${cal.caldav?.proxyUrl ?? ''}:${cal.caldav?.calendarUrl ? hash(cal.caldav.calendarUrl) : ''}`,
+    ].join('|'),
+  )
+}
+
+// YYYY-MM-DD + hash of every input that can change the briefing: date,
+// location, tone, lens and coverage, topics and feeds, weather, schedule,
+// open inbox actions, and the active source configuration.
 export function digestCacheKey({
   location = '',
   tone = '',
   sensitivity = '',
   commute = '',
+  politicalLens = '',
+  coverageMode = '',
+  topics = [],
+  feeds = [],
   weatherKey = '',
   scheduleKey = '',
+  actionsKey = '',
+  sourceKey = '',
   date = todayKey(),
 } = {}) {
-  return `${date}:${hash([location, tone, sensitivity, commute, weatherKey, scheduleKey].join('|'))}`
+  return `${date}:${hash(
+    [
+      location,
+      tone,
+      sensitivity,
+      commute,
+      politicalLens ? normalizePoliticalLens(politicalLens) : politicalLens,
+      coverageMode ? normalizeCoverageMode(coverageMode) : coverageMode,
+      (topics ?? []).join(','),
+      (feeds ?? []).join(','),
+      weatherKey,
+      scheduleKey,
+      actionsKey,
+      sourceKey,
+    ].join('|'),
+  )}`
 }
 
 export function newsCacheKey({
@@ -296,27 +340,42 @@ export function newsCacheKey({
   politicalLens = '',
   coverageMode = '',
   storyKey = '',
+  sourceKey = '',
   date = todayKey(),
 } = {}) {
   return `${date}:news:${hash(
-    [location, tone, topics.join(','), feeds.join(','), politicalLens, coverageMode, storyKey].join('|'),
+    [
+      location,
+      tone,
+      topics.join(','),
+      feeds.join(','),
+      politicalLens ? normalizePoliticalLens(politicalLens) : politicalLens,
+      coverageMode ? normalizeCoverageMode(coverageMode) : coverageMode,
+      storyKey,
+      sourceKey,
+    ].join('|'),
   )}`
 }
 
-function loadCache() {
+function cacheDateKey(cacheKey) {
+  const match = String(cacheKey ?? '').match(/^(\d{4}-\d{2}-\d{2}):/)
+  return match?.[1] ?? todayKey()
+}
+
+function loadCache(dateKey = todayKey()) {
   const cache = readJson(CACHE_KEY, {})
-  const today = todayKey()
-  const fresh = Object.fromEntries(Object.entries(cache).filter(([key]) => key.startsWith(`${today}:`)))
+  const fresh = Object.fromEntries(Object.entries(cache).filter(([key]) => key.startsWith(`${dateKey}:`)))
   if (Object.keys(fresh).length !== Object.keys(cache).length) writeJson(CACHE_KEY, fresh)
   return fresh
 }
 
 export function getCachedDigest(cacheKey) {
-  return loadCache()[cacheKey] ?? null
+  return loadCache(cacheDateKey(cacheKey))[cacheKey] ?? null
 }
 
 export function setCachedDigest(cacheKey, entry) {
-  writeJson(CACHE_KEY, { ...loadCache(), [cacheKey]: entry })
+  const dateKey = cacheDateKey(cacheKey)
+  writeJson(CACHE_KEY, { ...loadCache(dateKey), [cacheKey]: entry })
 }
 
 export function clearDigestCache() {

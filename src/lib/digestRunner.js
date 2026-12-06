@@ -1,6 +1,13 @@
 // One-call morning run: free weather + RSS, optional LLM synthesis, same-day cache.
 import { digest, mockWeather } from './mockDigest.js'
-import { loadCalendars, loadKeys, digestCacheKey, newsCacheKey, todayKey } from './storage.js'
+import {
+  loadCalendars,
+  loadKeys,
+  digestCacheKey,
+  newsCacheKey,
+  sourceFingerprint,
+  todayKey,
+} from './storage.js'
 import { getTodaysEvents } from './calendarService.js'
 import { runWithRotation } from './llmRotator.js'
 import { fetchHourlyWeather, geocodeLocation, normalizeForecast, summarizeWeather } from './weatherService.js'
@@ -27,6 +34,23 @@ export const MOCK_NEWS_ITEMS = [
   category: item.category,
   time: `${item.time} ago`,
 }))
+
+// Only open inbox items may influence the morning summary. Everything else
+// (done items, malformed entries) is dropped before it reaches a prompt.
+export function normalizeSynthesisActions(actions = []) {
+  if (!Array.isArray(actions)) return []
+  return actions
+    .filter((item) => item && typeof item === 'object' && !item.done)
+    .slice(0, 12)
+    .map((item) => ({
+      sender: String(item.sender ?? '').slice(0, 120),
+      summary: String(item.summary ?? '').slice(0, 240),
+      suggestedAction: String(item.suggestedAction ?? '').slice(0, 240),
+      urgency: String(item.urgency ?? '').slice(0, 80),
+      scheduleNote: String(item.scheduleNote ?? '').slice(0, 160),
+    }))
+    .filter((item) => item.sender || item.summary || item.suggestedAction)
+}
 
 async function loadWeather(location) {
   try {
@@ -62,6 +86,7 @@ export async function runMorningDigest({
   keys = [],
   forceRefresh = false,
   connections,
+  actions = [],
   date = todayKey(),
 }) {
   const activeConnections = connections ?? loadCalendars()
@@ -77,13 +102,18 @@ export async function runMorningDigest({
     loadNews(prefs),
   ])
   const schedule = calendar.events ?? []
+  const synthesisActions = normalizeSynthesisActions(actions)
+  const sourceKey = sourceFingerprint({ keys, calendars: activeConnections })
+  const actionsKey = synthesisActions
+    .map((item) => `${item.sender}:${item.urgency}:${item.suggestedAction}:${item.scheduleNote}`)
+    .join('|')
 
   const preferences = {
     sensitivity: prefs.sensitivity,
     commute: prefs.commute,
     tone: prefs.tone,
   }
-  let wardrobe = buildFallbackWardrobe(forecast.weather, preferences, schedule)
+  let wardrobe = buildFallbackWardrobe(forecast.weather, preferences, schedule, synthesisActions)
   let wardrobeMeta = { source: 'deterministic', loading: false }
   let newsDigest = null
   let newsSource = 'raw'
@@ -99,6 +129,7 @@ export async function runMorningDigest({
           weatherSummary: summarizeWeather(forecast.weather),
           preferences,
           schedule,
+          actions: synthesisActions,
         }),
         systemPrompt: SYSTEM_PROMPT,
         forceRefresh,
@@ -107,8 +138,16 @@ export async function runMorningDigest({
           tone: prefs.tone,
           sensitivity: prefs.sensitivity,
           commute: prefs.commute,
+          politicalLens: prefs.politicalLens,
+          coverageMode: prefs.coverageMode,
+          topics: prefs.topics,
+          feeds: prefs.feeds,
           weatherKey: JSON.stringify(summarizeWeather(forecast.weather)),
-          scheduleKey: schedule.map((event) => `${event.id}:${event.startTime}`).join(','),
+          scheduleKey: schedule
+            .map((event) => `${event.id}:${event.startTime}:${event.endTime}:${event.title}:${event.location}`)
+            .join(','),
+          actionsKey,
+          sourceKey,
           date,
         }),
       })
@@ -150,6 +189,7 @@ export async function runMorningDigest({
             politicalLens: prefs.politicalLens,
             coverageMode: prefs.coverageMode,
             storyKey: feed.items.map((item) => `${item.link ?? ''}:${item.pubDate ?? ''}`).join('|'),
+            sourceKey,
             date,
           }),
         })
@@ -181,6 +221,7 @@ export async function runMorningDigest({
 
   return {
     schedule,
+    actions: synthesisActions,
     calendarMeta: {
       loading: false,
       connected: connected && (calendar.errors ?? []).length === 0,

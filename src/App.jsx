@@ -17,6 +17,8 @@ import { digest, mockWeather } from './lib/mockDigest.js'
 import {
   DEFAULT_PREFS,
   clearAllStorage,
+  clearDigestCache,
+  clearResponseCache,
   digestCacheKey,
   loadCalendars,
   loadKeys,
@@ -25,6 +27,7 @@ import {
   saveKeys,
   savePrefs,
   saveQuickEvent,
+  sourceFingerprint,
   todayKey,
 } from './lib/storage.js'
 import {
@@ -58,7 +61,7 @@ import {
   saveProfile,
   signOut,
 } from './lib/accountService.js'
-import { clearCachedDigest, exportAccountData, loadCloudData } from './lib/db.js'
+import { exportAccountData, loadCloudData } from './lib/db.js'
 import {
   clearOAuthProvider,
   completeGoogleOAuth,
@@ -88,6 +91,7 @@ export default function App() {
   const [resolvedTheme, setResolvedTheme] = useState(() => applyTheme(readTheme()))
   const runCounterRef = useRef(0)
   const runMorningRef = useRef(null)
+  const triageRef = useRef(null)
   const triageSeqRef = useRef(0)
 
   const [weather, setWeather] = useState(mockWeather)
@@ -344,6 +348,7 @@ export default function App() {
           keys,
           forceRefresh,
           connections: calendars,
+          actions: triageRef.current?.needsAction ?? [],
           date: today,
         })
         if (runId !== runCounterRef.current) return
@@ -378,9 +383,11 @@ export default function App() {
     [prefs, keys, calendars, today],
   )
   runMorningRef.current = runMorning
+  triageRef.current = triage
 
-  // Auto-run only on genuine briefing inputs. Rotation updates key status, and
-  // that must not launch a second full digest (or a force-refresh race).
+  // Auto-run only on genuine briefing inputs: preferences, calendar sources,
+  // and the set of open inbox actions. Rotation updates key status, and that
+  // must not launch a second full digest (or a force-refresh race).
   const autoRunKey = JSON.stringify([
     today,
     calendarNonce,
@@ -392,6 +399,11 @@ export default function App() {
     prefs.feeds,
     prefs.politicalLens,
     prefs.coverageMode,
+    sourceFingerprint({ calendars }),
+    triage.needsAction
+      .filter((item) => !item.done)
+      .map((item) => `${item.id}:${item.urgency}:${item.suggestedAction}`)
+      .join('|'),
   ])
   useEffect(() => {
     runMorningRef.current?.()
@@ -627,12 +639,26 @@ export default function App() {
       caldav: { ...(calendars.caldav ?? {}), proxyUrl: '', calendarUrl: '' },
     })
 
+  // Clears only cached briefing data. Keys, preferences, onboarding state,
+  // calendars, and triage are deliberately left untouched, then the morning
+  // run refreshes from live sources so nothing stale stays on screen.
   const clearDigestCacheNow = () => {
-    clearCachedDigest()
+    clearDigestCache()
+    clearResponseCache()
     setRotationMeta(null)
+    setNewsRankMeta(null)
     setNewsDigest(null)
     setNewsSource('raw')
-    setToast({ tone: 'ok', message: "Today's saved briefing is cleared." })
+    setWardrobe(
+      buildFallbackWardrobe(
+        weather,
+        { sensitivity: prefs.sensitivity, commute: prefs.commute, tone: prefs.tone },
+        events,
+        triage.needsAction.filter((item) => !item.done),
+      ),
+    )
+    setToast({ tone: 'ok', message: "Today's saved briefing is cleared. Refreshing now." })
+    runMorning({ forceRefresh: true })
   }
 
   const downloadExport = () => {
@@ -851,7 +877,11 @@ export default function App() {
           onSimulateRateLimit={simulateRateLimit}
           onToggleRateLimit={toggleRateLimitSim}
           meta={rotationMeta}
-          cacheKey={digestCacheKey(prefs)}
+          cacheKey={digestCacheKey({
+            ...prefs,
+            sourceKey: sourceFingerprint({ keys, calendars }),
+            date: today,
+          })}
           onForceRefresh={refreshDigest}
           onResetDemo={resetDemo}
           connections={calendars}
